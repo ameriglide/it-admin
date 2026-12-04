@@ -419,7 +419,7 @@ _ensure_vector_source() {
   list=$(curl -fsS -H "Authorization: Bearer $tel" "https://telemetry.betterstack.com/api/v1/sources?per_page=250" 2>/dev/null) || {
     echo >&2 "  ⚠  Could not list telemetry sources (check BETTERSTACK_TELEMETRY_TOKEN)"; return 1; }
   token=$(printf '%s' "$list" | jq -r --arg n "$name" '.data[]? | select(.attributes.name==$n) | .attributes.token' | head -1)
-  ingest=$(printf '%s' "$list" | jq -r --arg n "$name" '.data[]? | select(.attributes.name==$n) | .attributes.ingesting_host' | head -1)
+  ingest=$(printf '%s' "$list" | jq -r --arg n "$name" '.data[]? | select(.attributes.name==$n) | .attributes.ingesting_host // empty' | head -1)
 
   if [[ -n "$token" && "$token" != "null" ]]; then
     echo >&2 "  ✓ Reusing existing source '$name'"
@@ -434,6 +434,7 @@ _ensure_vector_source() {
     ingest=$(printf '%s' "$resp" | jq -r '(.data.attributes.ingesting_host // .attributes.ingesting_host) // empty')
   fi
   if [[ -z "$token" || "$token" == "null" ]]; then echo >&2 "  ⚠  Could not obtain source token from the API response"; return 1; fi
+  if [[ -z "$ingest" ]]; then echo >&2 "  ⚠  Source '$name' has no ingesting host yet; the saved ingest value will be empty"; fi
   printf '%s\t%s\n' "$token" "$ingest"
 }
 
@@ -448,8 +449,8 @@ provision_vector_source() {
   local out token ingest; out=$(_ensure_vector_source "$server (Vector)") || return 1
   token=${out%%$'\t'*}; ingest=${out#*$'\t'}
   local tvar ivar; tvar=$(_vector_token_var "$server"); ivar=$(_vector_ingest_var "$server")
-  _env_set "$tvar" "$token"
-  _env_set "$ivar" "$ingest"
+  _env_set "$tvar" "$token" || return 1
+  _env_set "$ivar" "$ingest" || return 1
   echo >&2 "  Saved $tvar + $ivar to 1Password"
   echo "$token"
 }
@@ -460,8 +461,8 @@ provision_vector_source() {
 provision_linux_vector_source() {
   local out token ingest; out=$(_ensure_vector_source "Host metrics (Vector)") || return 1
   token=${out%%$'\t'*}; ingest=${out#*$'\t'}
-  _env_set "VECTOR_SHARED_SOURCE_TOKEN" "$token"
-  _env_set "VECTOR_SHARED_SOURCE_INGEST" "$ingest"
+  _env_set "VECTOR_SHARED_SOURCE_TOKEN" "$token" || return 1
+  _env_set "VECTOR_SHARED_SOURCE_INGEST" "$ingest" || return 1
   echo >&2 "  Saved VECTOR_SHARED_SOURCE_TOKEN + VECTOR_SHARED_SOURCE_INGEST to 1Password"
   echo "$token"
 }

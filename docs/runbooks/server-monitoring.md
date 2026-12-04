@@ -55,7 +55,9 @@ Per-host source tokens and ingest hosts are stored in the 1Password runtime
 item `ag-admin-runtime` (in the vault of the same name) as
 `VECTOR_SOURCE_TOKEN_<HOST>` / `VECTOR_SOURCE_INGEST_<HOST>` (e.g.
 `VECTOR_SOURCE_TOKEN_SAGE_HOST`), written automatically by the provisioning step
-below. They are machine-written, so they do not live in `.env`.
+below. They are machine-written, so they do not live in `.env`; `bin/copy`
+ignores any stale copy still sitting there (it scrubs `VECTOR_SOURCE_*` before
+reading the runtime item).
 
 ## Onboarding steps
 
@@ -78,10 +80,10 @@ Run `./bin/copy` and pick, in order:
      `install-tailscale-watchdog.ps1` from the public repo and runs it with the
      uptime token (and the Vector source token + ingest host when both are
      present).
-   - If the server has no `VECTOR_SOURCE_TOKEN_*` / `VECTOR_SOURCE_INGEST_*` in
-     `ag-admin-runtime`, the command uses `-SkipVector`
-     (watchdog + heartbeat only) and warns you — provision the source first to
-     include metrics.
+   - If either `VECTOR_SOURCE_TOKEN_<HOST>` or `VECTOR_SOURCE_INGEST_<HOST>` is
+     missing from `ag-admin-runtime` (or 1Password is locked), the command uses
+     `-SkipVector` (watchdog + heartbeat only) and warns you. Unlock 1Password,
+     or provision the source first, to include metrics.
 
 Do the **first server as a live drill** and watch one watchdog
 cycle before doing the others (see AG-27).
