@@ -6,7 +6,7 @@
 # monthly). Run elevated from the folder holding the scripts. ASCII only.
 #
 #   .\install-sage-mas90-archive.ps1 -HeartbeatUrl <url> -Bucket <bucket>
-#   <passphrase> | .\install-sage-mas90-archive.ps1 -PassphraseFromStdin   # store/replace the passphrase
+#   <passphrase line> | .\install-sage-mas90-archive.ps1 -PassphraseFromStdin   # store/replace the passphrase
 #   .\install-sage-mas90-archive.ps1 -Uninstall                           # keeps logs and passphrase
 #
 # Parameters left out keep their value from an existing config.json.
@@ -24,7 +24,7 @@ param(
     [switch]$Uninstall
 )
 $ErrorActionPreference = 'Stop'
-$Script:Revision = ""
+$Script:Revision = "22b4281"
 
 $taskName = 'AG Sage MAS90 Archive'
 $destDir  = Join-Path $env:ProgramData 'ag-admin\sage-archive'
@@ -69,7 +69,11 @@ Write-Host "  Config: bucket=$($cfg.bucket) prefix=$($cfg.prefix) source=$($cfg.
 # 4. Passphrase: written with no trailing newline. A CRLF here is the bug that
 #    made the June 2026 sage-server archives need passphrase+CR to decrypt.
 if ($PassphraseFromStdin) {
-    $pass = ([Console]::In.ReadToEnd()).TrimEnd("`r", "`n")
+    # ReadLine, not ReadToEnd: Windows OpenSSH never delivers EOF to the
+    # PowerShell child, so ReadToEnd hangs. Pipe the value WITH a newline.
+    $pass = [Console]::In.ReadLine()
+    if ($null -eq $pass) { throw 'No passphrase on stdin.' }
+    $pass = $pass.TrimEnd("`r", "`n")
     if ($pass.Length -lt 16) { throw "Passphrase from stdin is only $($pass.Length) characters." }
     [IO.File]::WriteAllText($passFile, $pass, [Text.Encoding]::ASCII)
     $pass = $null

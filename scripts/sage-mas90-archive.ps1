@@ -34,7 +34,7 @@ param(
     [int]$MinFreeGB = 40
 )
 $ErrorActionPreference = 'Stop'
-$Script:Revision = ""
+$Script:Revision = "22b4281"
 
 . (Join-Path $PSScriptRoot 'sage-mas90-archive-lib.ps1')
 

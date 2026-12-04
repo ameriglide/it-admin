@@ -6,7 +6,7 @@
 # entry count, and extracts one sample file. Deletes all plaintext afterwards.
 # Run elevated. ASCII only.
 #
-#   op read "op://<vault>/<item>/password" --no-newline |
+#   op read "op://<vault>/<item>/password" |
 #     ssh <host> 'powershell -NoProfile -File C:\ProgramData\ag-admin\sage-archive\sage-mas90-archive-verify.ps1 -ArchivePath <file.7z.gpg> -PassphraseFromStdin -ExpectedFiles 67640'
 #
 # Archives written before 2026-06-16 need -AppendCR (old passphrase-file bug).
@@ -20,7 +20,7 @@ param(
     [string]$WorkDir = (Join-Path $env:ProgramData 'ag-admin\sage-archive\work')
 )
 $ErrorActionPreference = 'Stop'
-$Script:Revision = ""
+$Script:Revision = "22b4281"
 
 if (-not (Test-Path $ArchivePath)) { throw "Archive not found: $ArchivePath" }
 if (-not (Test-Path $WorkDir)) { New-Item -ItemType Directory -Force $WorkDir | Out-Null }
@@ -35,7 +35,10 @@ $extract  = Join-Path $WorkDir "verify-$tag"
 $gpgHome  = Join-Path $WorkDir "verify-$tag.gnupg"
 try {
     if ($PassphraseFromStdin) {
-        $pass = [Console]::In.ReadToEnd()
+        # ReadLine, not ReadToEnd: Windows OpenSSH never delivers EOF to the
+        # PowerShell child. Pipe the value WITH a trailing newline.
+        $pass = [Console]::In.ReadLine()
+        if ($null -eq $pass) { throw 'No passphrase on stdin.' }
     } elseif ($PassphraseFile) {
         $pass = [IO.File]::ReadAllText($PassphraseFile)
     } else { throw 'Give -PassphraseFromStdin or -PassphraseFile.' }

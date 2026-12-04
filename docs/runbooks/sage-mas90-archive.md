@@ -74,7 +74,7 @@ cd C:\Temp
 Store the passphrase straight from 1Password, from a Mac:
 
 ```bash
-op read "op://IT/Sage archive passphrase sage-server/password" --no-newline |
+op read "op://IT/Sage archive passphrase sage-server/password" |
   ssh <sage-host> 'powershell -NoProfile -File C:\Temp\install-sage-mas90-archive.ps1 -PassphraseFromStdin'
 ```
 
@@ -102,7 +102,7 @@ deletes all plaintext. Pipe the passphrase from 1Password. That proves the
 1Password copy opens the archive, not only the copy on the box.
 
 ```bash
-op read "op://IT/Sage archive passphrase sage-server/password" --no-newline |
+op read "op://IT/Sage archive passphrase sage-server/password" |
   ssh <sage-host> 'powershell -NoProfile -File C:\ProgramData\ag-admin\sage-archive\sage-mas90-archive-verify.ps1 -ArchivePath <path.7z.gpg> -PassphraseFromStdin -ExpectedFiles <files metadata>'
 ```
 
