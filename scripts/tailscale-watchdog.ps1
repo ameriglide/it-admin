@@ -15,7 +15,7 @@ $LogPath    = Join-Path $BaseDir 'tailscale-watchdog.log'
 . $CorePath
 # Set AFTER dot-sourcing: watchdog-core.ps1 also assigns $Script:Revision, so
 # stamping it before the dot-source gets clobbered to "" (logs showed empty "[]").
-$Script:Revision = "a53c48d"
+$Script:Revision = "5060f3e"
 
 function Write-WatchdogLog {
     param([string]$Message)

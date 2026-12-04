@@ -484,8 +484,8 @@ install_linux_host_metrics() {
 }
 
 # Emit the remote PowerShell one-liner that installs the watchdog + heartbeat
-# (and bundles Vector host_metrics on sage-iai/sage-server when a source token
-# is present). Uptime token is required; Vector token is optional.
+# (and bundles Vector host_metrics when the server has a source token
+# present). Uptime token is required; Vector token is optional.
 install_server_monitoring() {
   local server
   if [[ -z "$(_servers)" ]]; then echo >&2 "  ⚠  SERVERS_MONITORED not set in .env"; return 1; fi

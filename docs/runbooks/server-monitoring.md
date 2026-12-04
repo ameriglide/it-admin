@@ -52,7 +52,7 @@ A uptime token **cannot** create telemetry sources and vice-versa — that is wh
 source provisioning is its own step.
 
 Per-host source tokens are cached in `.env` as `VECTOR_SOURCE_TOKEN_<HOST>`
-(e.g. `VECTOR_SOURCE_TOKEN_SAGE_IAI`), written automatically by the provisioning
+(e.g. `VECTOR_SOURCE_TOKEN_SAGE_HOST`), written automatically by the provisioning
 step below.
 
 ## Onboarding steps

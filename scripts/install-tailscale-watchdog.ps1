@@ -1,6 +1,6 @@
 # install-tailscale-watchdog.ps1
 # Server-only installer: provision/reuse a Better Stack heartbeat, write config,
-# copy the watchdog, register the task, and (sage-iai/sage-server) install
+# copy the watchdog, register the task, and (unless -SkipVector) install
 # Vector host_metrics. Run once per server. ASCII only.
 [CmdletBinding()]
 param(
@@ -13,7 +13,7 @@ param(
     [switch]$SkipVector
 )
 $ErrorActionPreference = 'Stop'
-$Script:Revision = "a53c48d"
+$Script:Revision = "5060f3e"
 
 if (-not $BetterStackApiToken) { throw "BetterStack API token required (-BetterStackApiToken or BETTERSTACK_UPTIME_TOKEN)." }
 
