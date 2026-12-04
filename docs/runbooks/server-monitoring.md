@@ -51,33 +51,41 @@ retired):
 A uptime token **cannot** create telemetry sources and vice-versa — that is why
 source provisioning is its own step.
 
-Per-host source tokens are cached in `.env` as `VECTOR_SOURCE_TOKEN_<HOST>`
-(e.g. `VECTOR_SOURCE_TOKEN_SAGE_IAI`), written automatically by the provisioning
-step below.
+Per-host source tokens and ingest hosts are stored in the 1Password runtime
+item `ag-admin-runtime` (in the vault of the same name) as
+`VECTOR_SOURCE_TOKEN_<HOST>` / `VECTOR_SOURCE_INGEST_<HOST>` (e.g.
+`VECTOR_SOURCE_TOKEN_SAGE_HOST`), written automatically by the provisioning step
+below. They are machine-written, so they do not live in `.env`; `bin/copy`
+ignores any stale copy still sitting there (it scrubs `VECTOR_SOURCE_*` before
+reading the runtime item).
 
 ## Onboarding steps
 
 Run `./bin/copy` and pick, in order:
 
 1. **"Server monitoring — provision Better Stack Vector source (saves token to
-   .env)..."**
+   1Password)..."**
    - Choose the server. Creates (or reuses) the `<server> (Vector)` telemetry
      source via the telemetry API (vector platform, `us_east`, 90-day logs +
-     metrics), and saves its ingest token to `.env`.
+     metrics), and saves its token and ingest host to `ag-admin-runtime`.
    - Idempotent: re-running reuses the existing source.
-   - Skip this for a server that already has a `VECTOR_SOURCE_TOKEN_*` in `.env`.
+   - Skip this for a server that already has both `VECTOR_SOURCE_TOKEN_<HOST>`
+     and `VECTOR_SOURCE_INGEST_<HOST>` in `ag-admin-runtime`; re-running is
+     harmless if unsure.
 
 2. **"Server monitoring — install watchdog + heartbeat (+ Vector) on a sage-*
    server..."**
    - Choose the server. Copies a PowerShell one-liner to your clipboard.
    - On the server, open an **admin PowerShell** and paste it. It downloads
      `install-tailscale-watchdog.ps1` from the public repo and runs it with the
-     uptime token (and the Vector source token if present).
-   - If no `VECTOR_SOURCE_TOKEN_*` is set, the command uses `-SkipVector`
-     (watchdog + heartbeat only) and warns you — provision the source first to
-     include metrics.
+     uptime token (and the Vector source token + ingest host when both are
+     present).
+   - If either `VECTOR_SOURCE_TOKEN_<HOST>` or `VECTOR_SOURCE_INGEST_<HOST>` is
+     missing from `ag-admin-runtime` (or 1Password is locked), the command uses
+     `-SkipVector` (watchdog + heartbeat only) and warns you. Unlock 1Password,
+     or provision the source first, to include metrics.
 
-Do the **first server (sage-server) as a live drill** and watch one watchdog
+Do the **first server as a live drill** and watch one watchdog
 cycle before doing the others (see AG-27).
 
 ## Verify
@@ -118,9 +126,11 @@ future collector swap is seamless.)
 
 Driven by `LINUX_SERVERS_MONITORED` in `.env`. Run `./bin/copy` and pick:
 
-1. **"Server monitoring — provision shared Vector source for Linux hosts..."**
+1. **"Server monitoring — provision shared Vector source for Linux hosts (saves
+   token + ingest to 1Password)..."**
    - Creates (or reuses) the single `Host metrics (Vector)` source and saves
-     `VECTOR_SHARED_SOURCE_TOKEN` + `VECTOR_SHARED_SOURCE_INGEST` to `.env`.
+     `VECTOR_SHARED_SOURCE_TOKEN` + `VECTOR_SHARED_SOURCE_INGEST` to
+     `ag-admin-runtime`.
      Run once for the whole fleet, not per host.
 2. **"Server monitoring — install Vector host metrics on a Linux host..."**
    - Pick the host. Copies a bash one-liner to your clipboard (shared token +

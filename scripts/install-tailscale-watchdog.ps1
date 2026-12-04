@@ -1,7 +1,8 @@
 # install-tailscale-watchdog.ps1
 # Server-only installer: provision/reuse a Better Stack heartbeat, write config,
-# copy the watchdog, register the task, and (sage-iai/sage-server) install
-# Vector host_metrics. Run once per server. ASCII only.
+# copy the watchdog, register the task, and (when -VectorSourceToken and
+# -VectorIngestHost are given and -SkipVector is not) install Vector
+# host_metrics. Run once per server. ASCII only.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Server,
@@ -13,7 +14,7 @@ param(
     [switch]$SkipVector
 )
 $ErrorActionPreference = 'Stop'
-$Script:Revision = "a53c48d"
+$Script:Revision = "daf0205"
 
 if (-not $BetterStackApiToken) { throw "BetterStack API token required (-BetterStackApiToken or BETTERSTACK_UPTIME_TOKEN)." }
 
@@ -121,11 +122,11 @@ Copy-Item -Path (Get-RepoScript 'memory-watchdog.ps1') -Destination $BaseDir -Fo
 # Idempotent; the watchdog also re-applies this before any restart.
 & (Get-RepoScript 'repair-tailscale-service-deps.ps1')
 
-# 8. Bundle Vector host_metrics when a source token is supplied (AMG-403).
-# install-vector-host-metrics.ps1 is idempotent (skips the binary if already
-# present), so passing a token for an already-onboarded box is safe. The ingest
-# host is required for delivery to work; without it, skip rather than install a
-# config that silently ingests nothing.
+# 8. Install Vector host_metrics when -VectorSourceToken and -VectorIngestHost
+# are given and -SkipVector is not (AMG-403). A token without an ingest host
+# warns and skips rather than installing a config that silently ingests
+# nothing. install-vector-host-metrics.ps1 is idempotent (skips the binary if
+# already present), so re-running against an already-onboarded box is safe.
 if (-not $SkipVector -and $VectorSourceToken) {
     if ($VectorIngestHost) {
         & (Get-RepoScript 'install-vector-host-metrics.ps1') -SourceToken $VectorSourceToken -IngestHost $VectorIngestHost -HostName $Server
