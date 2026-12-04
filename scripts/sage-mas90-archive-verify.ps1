@@ -1,0 +1,82 @@
+# sage-mas90-archive-verify.ps1
+# Restore check for one sage-MAS90-*.7z.gpg archive (AG-1602): decrypts it
+# with a passphrase you supply (normally piped straight from 1Password, so the
+# check proves the 1Password copy opens it, not just the copy on the host),
+# runs a full `7z t` (every file decompressed and CRC-checked), compares the
+# entry count, and extracts one sample file. Deletes all plaintext afterwards.
+# Run elevated. ASCII only.
+#
+#   op read "op://<vault>/<item>/password" --no-newline |
+#     ssh <host> 'powershell -NoProfile -File C:\ProgramData\ag-admin\sage-archive\sage-mas90-archive-verify.ps1 -ArchivePath <file.7z.gpg> -PassphraseFromStdin -ExpectedFiles 67640'
+#
+# Archives written before 2026-06-16 need -AppendCR (old passphrase-file bug).
+param(
+    [Parameter(Mandatory)][string]$ArchivePath,
+    [switch]$PassphraseFromStdin,
+    [string]$PassphraseFile,
+    [switch]$AppendCR,
+    [int]$ExpectedFiles = 0,
+    [string]$Sample = 'MAS90\MAS_System\SY_Company.M4T',
+    [string]$WorkDir = (Join-Path $env:ProgramData 'ag-admin\sage-archive\work')
+)
+$ErrorActionPreference = 'Stop'
+$Script:Revision = ""
+
+if (-not (Test-Path $ArchivePath)) { throw "Archive not found: $ArchivePath" }
+if (-not (Test-Path $WorkDir)) { New-Item -ItemType Directory -Force $WorkDir | Out-Null }
+$sevenZip = "$env:ProgramFiles\7-Zip\7z.exe"
+$gpg = "${env:ProgramFiles(x86)}\GnuPG\bin\gpg.exe"
+if (-not (Test-Path $gpg)) { $gpg = (Get-Command gpg.exe).Source }
+
+$tag      = [Guid]::NewGuid().ToString('N').Substring(0, 8)
+$passTmp  = Join-Path $WorkDir "verify-$tag.pass"
+$plain    = Join-Path $WorkDir "verify-$tag.7z"
+$extract  = Join-Path $WorkDir "verify-$tag"
+$gpgHome  = Join-Path $WorkDir "verify-$tag.gnupg"
+try {
+    if ($PassphraseFromStdin) {
+        $pass = [Console]::In.ReadToEnd()
+    } elseif ($PassphraseFile) {
+        $pass = [IO.File]::ReadAllText($PassphraseFile)
+    } else { throw 'Give -PassphraseFromStdin or -PassphraseFile.' }
+    $pass = $pass.TrimEnd("`r", "`n")
+    if ($pass.Length -lt 16) { throw "Passphrase is only $($pass.Length) characters." }
+    if ($AppendCR) { $pass += "`r" }
+    [IO.File]::WriteAllText($passTmp, $pass, [Text.Encoding]::ASCII)
+    $pass = $null
+    Write-Host "Passphrase read ($((Get-Item $passTmp).Length) bytes, value not shown)."
+    New-Item -ItemType Directory -Force $gpgHome | Out-Null
+
+    $t0 = Get-Date
+    & $gpg --homedir $gpgHome --batch --yes --quiet --pinentry-mode loopback --passphrase-file $passTmp --output $plain --decrypt $ArchivePath
+    if ($LASTEXITCODE -ne 0) { throw "gpg decrypt FAILED (exit $LASTEXITCODE)." }
+    Remove-Item $passTmp -Force
+    Write-Host ("Decrypt OK: {0:N0} bytes in {1:N0}s" -f (Get-Item $plain).Length, ((Get-Date) - $t0).TotalSeconds)
+
+    $t0 = Get-Date
+    $test = & $sevenZip t -bd $plain
+    if ($LASTEXITCODE -ne 0) { $test | Select-Object -Last 20 | Write-Host; throw "7z t FAILED (exit $LASTEXITCODE)." }
+    $test | Where-Object { $_ -match '^(Everything is Ok|Folders:|Files:|Size:|Compressed:)' } | ForEach-Object { Write-Host "  $_" }
+    Write-Host ("7z t OK in {0:N0}s" -f ((Get-Date) - $t0).TotalSeconds)
+
+    $filesLine = $test | Where-Object { $_ -match '^Files:\s+(\d+)' } | Select-Object -First 1
+    if ($ExpectedFiles -gt 0) {
+        $n = if ($filesLine -match '(\d+)') { [int]$Matches[1] } else { -1 }
+        if ($n -ne $ExpectedFiles) { throw "Archive holds $n files, expected $ExpectedFiles." }
+        Write-Host "File count matches: $n"
+    }
+
+    & $sevenZip x -bd -y "-o$extract" $plain $Sample | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Extracting $Sample FAILED (exit $LASTEXITCODE)." }
+    $got = Get-Item (Join-Path $extract $Sample)
+    Write-Host ("Sample restored: {0} ({1:N0} bytes, modified {2:u}, sha256 {3})" -f $Sample, $got.Length, $got.LastWriteTime, (Get-FileHash $got.FullName -Algorithm SHA256).Hash.ToLowerInvariant())
+    Write-Host 'VERIFY RESULT: PASS' -ForegroundColor Green
+}
+catch {
+    Write-Host "VERIFY RESULT: FAIL - $($_.Exception.Message)" -ForegroundColor Red
+    exit 1
+}
+finally {
+    foreach ($p in $passTmp, $plain) { if (Test-Path $p) { Remove-Item $p -Force -ErrorAction SilentlyContinue } }
+    foreach ($d in $extract, $gpgHome) { if (Test-Path $d) { Remove-Item $d -Recurse -Force -ErrorAction SilentlyContinue } }
+}

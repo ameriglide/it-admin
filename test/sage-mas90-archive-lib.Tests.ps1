@@ -1,0 +1,69 @@
+BeforeAll {
+    . "$PSScriptRoot/../scripts/sage-mas90-archive-lib.ps1"
+}
+
+Describe 'New-SageArchiveName' {
+    It 'uses the UTC stamp shape of the existing series' {
+        $when = [datetime]::new(2026, 12, 16, 1, 0, 5, [DateTimeKind]::Utc)
+        New-SageArchiveName -When $when | Should -Be 'sage-MAS90-20261216T010005Z.7z.gpg'
+    }
+}
+
+Describe 'Join-S3Key' {
+    It 'joins with exactly one slash' {
+        Join-S3Key -Prefix 'sage/' -Name 'a.gpg' | Should -Be 'sage/a.gpg'
+        Join-S3Key -Prefix '/sage' -Name 'a.gpg' | Should -Be 'sage/a.gpg'
+    }
+}
+
+Describe 'Assert-SageArchiveSource' {
+    It 'accepts the live tree' {
+        { Assert-SageArchiveSource -Path 'C:\Sage\Sage 100\MAS90' } | Should -Not -Throw
+        { Assert-SageArchiveSource -Path 'C:\Sage\Sage 100\MAS90\' } | Should -Not -Throw
+    }
+    It 'refuses the migration copy' {
+        { Assert-SageArchiveSource -Path 'C:\sage-migrate\extract\MAS90' } | Should -Throw '*migration copy*'
+    }
+    It 'refuses a path that is not a MAS90 root' {
+        { Assert-SageArchiveSource -Path 'C:\Sage\Sage 100\MAS90\MAS_System' } | Should -Throw '*MAS90*'
+    }
+    It 'refuses a relative path' {
+        { Assert-SageArchiveSource -Path 'Sage\MAS90' } | Should -Throw '*absolute*'
+    }
+}
+
+Describe 'Get-ShadowSourcePath' {
+    It 'maps the live path under the snapshot link' {
+        $p = Get-ShadowSourcePath -Source 'C:\Sage\Sage 100\MAS90' -ShadowRoot 'C:\ProgramData\ag-admin\sage-archive\shadow'
+        $p | Should -Be 'C:\ProgramData\ag-admin\sage-archive\shadow\Sage\Sage 100\MAS90'
+    }
+}
+
+Describe 'Get-SageArchiveVolume' {
+    It 'returns the drive root' {
+        Get-SageArchiveVolume -Source 'c:\Sage\Sage 100\MAS90' | Should -Be 'C:\'
+    }
+    It 'throws without a drive letter' {
+        { Get-SageArchiveVolume -Source '\\srv\share\MAS90' } | Should -Throw
+    }
+}
+
+Describe 'Get-StaleLogs' {
+    It 'returns nothing when under the limit' {
+        $f = 1..3 | ForEach-Object { [pscustomobject]@{ Name = "l$_"; LastWriteTime = (Get-Date).AddDays(-$_) } }
+        @(Get-StaleLogs -Files $f -Keep 5).Count | Should -Be 0
+    }
+    It 'returns the oldest beyond the limit' {
+        $f = 1..5 | ForEach-Object { [pscustomobject]@{ Name = "l$_"; LastWriteTime = (Get-Date).AddDays(-$_) } }
+        (Get-StaleLogs -Files $f -Keep 3).Name | Should -Be @('l4', 'l5')
+    }
+}
+
+Describe 'Format-HeartbeatFailBody' {
+    It 'flattens whitespace and names the host' {
+        Format-HeartbeatFailBody -Message "a`r`n  b" -Computer 'HOST' | Should -Be 'sage-mas90-archive on HOST: a b'
+    }
+    It 'truncates long messages' {
+        (Format-HeartbeatFailBody -Message ('x' * 2000) -Computer 'H').Length | Should -BeLessThan 1000
+    }
+}
