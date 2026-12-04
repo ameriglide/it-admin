@@ -40,23 +40,21 @@ The run, in order:
 It refuses any source under `C:\sage-migrate` (the Aug 28 migration copy has
 the same folder layout) and any tree with fewer than 1,000 files.
 
-## Prerequisite: S3 write access
+## S3 write access
 
-The instance role (`sage-ssm-role`) has only `AmazonSSMManagedInstanceCore`,
-so **the box cannot upload until it is given write access.** sage-portal
-uses the same role, so don't add S3 rights to that role. The options, best
-first:
+The Sage server has its own instance profile, `sage-host-role` (since
+2026-12-03). Before that it shared `sage-ssm-role` with sage-portal. The
+role holds:
 
-1. **A dedicated instance profile for the Sage server.** It gets
-   `AmazonSSMManagedInstanceCore`, plus `s3:PutObject` and `s3:GetObject` on
-   `arn:aws:s3:::<bucket>/sage/*` only. Swap the instance onto it, which
-   takes no reboot. No long-lived key sits on the box, and sage-portal is
-   left unchanged.
-2. A dedicated IAM user with the same two actions. Its key goes in a named
-   AWS CLI profile for SYSTEM; pass it with `-AwsProfile`. This leaves a
-   long-lived key on a multi-user RDS host.
-3. Not this: the `sage-migration` user's key, which is what sage-server
-   used. That user also has IAMFullAccess, EC2FullAccess and SSMFullAccess.
+- `AmazonSSMManagedInstanceCore`
+- `AWSEC2VssSnapshotPolicy`, for the VSS-consistent AWS Backup snapshots below
+- the inline policy `sage-archive-write`: `s3:PutObject` and `s3:GetObject`
+  on `arn:aws:s3:::<bucket>/sage/*` only
+
+The script uses the default credential chain, so no key sits on the box.
+Don't add S3 rights to `sage-ssm-role`, which sage-portal still uses. Don't
+use the `sage-migration` user's key, which is what sage-server used: that
+user also has IAMFullAccess, EC2FullAccess and SSMFullAccess.
 
 The bucket has Object Lock (GOVERNANCE, 1 year) and versioning, so the
 uploader cannot destroy past archives even if its credential leaks.
@@ -111,28 +109,26 @@ immediate). Then `gpg --decrypt` it with the passphrase and `7z x` it. Objects
 from before 2026-06-16 need the passphrase plus a trailing CR (see the
 1Password item's notes); use `-AppendCR` with the verify script.
 
-## Recommendation: EBS snapshots (not set up)
+## EBS snapshots (AWS Backup)
 
-The monthly archive is the long-term copy. It gives a restore point at most
-31 days old and does nothing for the rest of the box (Sage install, the
-sage-gql stack, user profiles). As of 2026-12-03, the server has no AWS
-Backup plan and no DLM policy. Its only snapshots are two AMIs, from
-2026-09-04 and 2026-09-21.
+The monthly archive is the long-term copy of the Sage data. It gives a
+restore point at most 31 days old and covers nothing else on the box (the
+Sage install, the sage-gql stack, user profiles). AWS Backup covers the
+whole instance. It was set up 2026-12-03:
 
-Recommended: an **AWS Backup plan** for the Sage server's instance, with
-**Windows VSS enabled** so the snapshots are application-consistent:
+| Piece | Value |
+| --- | --- |
+| Plan | `sage-host`: rule `daily-14d` at 02:00 America/New_York, kept 14 days; rule `monthly-12mo` on the 1st at 02:00, kept 365 days |
+| Windows VSS | Enabled in the plan's advanced settings. Needs the `AwsVssComponents` package on the instance (installed via SSM `AWS-ConfigureAWSPackage`) and `AWSEC2VssSnapshotPolicy` on `sage-host-role` |
+| Selection | The Sage server instance, by ARN |
+| Vault | `sage-host-vault`, Vault Lock in governance mode (min 7, max 400 days) |
+| Service role | `sage-backup-service-role` (the `AWSBackupServiceRolePolicyForBackup` and `...ForRestores` managed policies). The account had no AWS Backup default role |
 
-- Daily at 02:00 Eastern, kept 14 days. Monthly, kept 12 months.
-- A dedicated backup vault with a Vault Lock (governance), matching the
-  archive bucket's Object Lock posture.
-- VSS needs the `AwsVssComponents` package on the instance (installable
-  through SSM `AWS-ConfigureAWSPackage`). It also needs the instance role
-  to allow the VSS snapshot actions (`AWSEC2VssSnapshotPolicy`).
-- Cost: the volume is 400 GB gp3 with about 230 GB used. The first
-  snapshot is about 230 GB at $0.05/GB-month, about $11.50. Daily
-  incrementals for a Sage server of this size should add a few dollars a
-  month.
+Cost: the volume is 400 GB gp3 with about 230 GB used. The first snapshot
+is about 230 GB at $0.05/GB-month, about $11.50. The daily incrementals
+should add a few dollars a month.
 
-A DLM policy with VSS pre/post scripts would work too. AWS Backup is
-preferred because one console covers restore testing, vault lock and
-reporting.
+To restore, open the vault in the AWS Backup console, choose the recovery
+point, then Restore. That creates a new instance; the running one is left
+alone. Before switching over, attach the new instance to `sage-host-role`
+and check the Tailscale and Sage licensing state.
