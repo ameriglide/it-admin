@@ -1,7 +1,6 @@
-# Shared helpers for sage-mas90-archive.ps1 and sage-mas90-archive-verify.ps1
-# (AG-1602). Pure functions only, no VSS/7z/gpg/aws, so Pester can run them on
-# any machine. Dot-source this file. ASCII only.
-$Script:Revision = ""
+# Helpers for sage-mas90-archive.ps1 (AG-1602). Kept pure (no VSS/7z/gpg/aws)
+# so Pester can test them off Windows. Dot-source this file. ASCII only.
+$Script:Revision = "22b4281"
 
 function New-SageArchiveName {
     # sage-MAS90-<UTC yyyyMMddTHHmmssZ>.7z.gpg, the same shape the TierPoint
@@ -12,7 +11,8 @@ function New-SageArchiveName {
 }
 
 function Join-S3Key {
-    param([Parameter(Mandatory)][string]$Prefix, [Parameter(Mandatory)][string]$Name)
+    # An empty prefix (or just '/') means the bucket root: returns $Name alone.
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Prefix, [Parameter(Mandatory)][string]$Name)
     $p = $Prefix.Trim('/')
     if ($p) { return "$p/$Name" } else { return $Name }
 }
@@ -53,7 +53,7 @@ function Get-SageArchiveVolume {
 }
 
 function Get-StaleLogs {
-    # Log files beyond the newest $Keep, oldest first. Input: FileInfo-like
+    # Log files beyond the newest $Keep, newest first. Input: FileInfo-like
     # objects with Name and LastWriteTime.
     param([object[]]$Files = @(), [int]$Keep = 24)
     $sorted = @($Files | Sort-Object LastWriteTime -Descending)

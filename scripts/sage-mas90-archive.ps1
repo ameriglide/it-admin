@@ -13,7 +13,12 @@
 #      result to a hash and compare it with the .7z: a roundtrip check.
 #   4. Delete the plaintext .7z, upload the .gpg to S3 (GLACIER_IR), check
 #      the uploaded size.
-#   5. Beat the Better Stack heartbeat; on any failure POST <url>/fail.
+#   5. Beat the Better Stack heartbeat; on a failure after config.json has
+#      loaded, POST <url>/fail. Failures before that (mutex held by another
+#      run, config missing or unreadable) cannot reach Better Stack and show
+#      up only as a missed heartbeat.
+#
+# The S3 region is fixed at us-east-1 (the --region on the aws calls below).
 #
 #   .\sage-mas90-archive.ps1                       # the scheduled run
 #   .\sage-mas90-archive.ps1 -NoUpload -KeepLocal  # local test, no S3, no heartbeat
@@ -34,7 +39,9 @@ param(
     [int]$MinFreeGB = 40
 )
 $ErrorActionPreference = 'Stop'
-$Script:Revision = "22b4281"
+# PS 5.1 can default to Ssl3/Tls only; Better Stack needs TLS 1.2.
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+$Script:Revision = "19d611b"
 
 . (Join-Path $PSScriptRoot 'sage-mas90-archive-lib.ps1')
 
@@ -45,6 +52,9 @@ $logDir     = Join-Path $baseDir 'logs'
 $gpgHome    = Join-Path $baseDir 'gnupg'
 $passFile   = Join-Path $baseDir 'passphrase.dat'
 $shadowLink = Join-Path $baseDir 'shadow'
+# Holds the ID of the live VSS snapshot, so a run killed before finally (task
+# time limit, reboot) has its snapshot removed by the next run.
+$shadowIdFile = Join-Path $workDir 'shadow.id'
 foreach ($d in $workDir, $logDir, $gpgHome) {
     if (-not (Test-Path $d)) { New-Item -ItemType Directory -Force $d | Out-Null }
 }
@@ -53,7 +63,9 @@ $startedAt = Get-Date
 $logPath = Join-Path $logDir ('archive-{0}.log' -f $startedAt.ToString('yyyyMMdd-HHmmss'))
 function Write-ArcLog([string]$Message) {
     $line = '{0}  {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message
-    Add-Content -Path $logPath -Value $line -Encoding Ascii
+    # Never throws: a full disk must not stop the /fail report or cleanup.
+    try { Add-Content -Path $logPath -Value $line -Encoding Ascii -ErrorAction Stop }
+    catch { Write-Host "(log write failed: $($_.Exception.Message))" }
     Write-Host $line
 }
 
@@ -65,14 +77,16 @@ function Find-Exe([string[]]$Candidates, [string]$Name) {
 }
 
 function Invoke-Tool {
-    # Runs an exe at below-normal priority, its output appended to the log.
+    # Runs an exe at below-normal priority. The last 40 non-blank lines of its
+    # stdout and of its stderr go to the log; the rest is discarded.
     param([string]$Exe, [string]$Arguments, [string]$WorkingDirectory = $baseDir, [string]$What)
     $out = Join-Path $workDir 'tool.out'
     $err = Join-Path $workDir 'tool.err'
     $p = Start-Process -FilePath $Exe -ArgumentList $Arguments -WorkingDirectory $WorkingDirectory `
         -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
     $null = $p.Handle   # makes ExitCode readable after exit
-    try { $p.PriorityClass = 'BelowNormal' } catch { }
+    try { $p.PriorityClass = 'BelowNormal' }
+    catch { Write-ArcLog "Could not set BelowNormal priority for ${What}: $($_.Exception.Message)" }
     $p.WaitForExit()
     foreach ($f in $out, $err) {
         if (Test-Path $f) {
@@ -105,8 +119,45 @@ function Get-DecryptedSha256 {
     return $hash.ToLowerInvariant()
 }
 
+function Invoke-Cmd {
+    # Runs a cmd.exe builtin (mklink, rmdir) and throws with its output on a
+    # non-zero exit. EAP is relaxed locally so PS 5.1 does not turn the native
+    # stderr captured by 2>&1 into a terminating error.
+    param([string]$What, [string[]]$CmdArgs)
+    $ErrorActionPreference = 'Continue'
+    $out = & cmd.exe /c @CmdArgs 2>&1
+    $code = $LASTEXITCODE
+    if ($code -ne 0) {
+        $text = (@($out) | ForEach-Object { "$_" }) -join ' '
+        throw "$What failed (exit $code): $text"
+    }
+}
+
 function Remove-ShadowLink {
-    if (Test-Path $shadowLink) { cmd /c rmdir "$shadowLink" | Out-Null }   # removes the link only
+    # Get-Item, not Test-Path: Test-Path is false for a dangling link, which is
+    # exactly what a crashed run leaves once its snapshot is gone.
+    $item = Get-Item -LiteralPath $shadowLink -Force -ErrorAction SilentlyContinue
+    if (-not $item) { return }
+    if (-not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "$shadowLink exists but is not a link; refusing to remove it."
+    }
+    Invoke-Cmd -What 'rmdir shadow link' -CmdArgs @('rmdir', $shadowLink)   # removes the link only
+}
+
+function Remove-LeftoverShadow {
+    # Removes the snapshot a killed run recorded in shadow.id, if it is still there.
+    if (-not (Test-Path -LiteralPath $shadowIdFile)) { return }
+    $oldId = ([string](Get-Content -LiteralPath $shadowIdFile -Raw)).Trim()
+    if ($oldId) {
+        $old = Get-CimInstance Win32_ShadowCopy | Where-Object { $_.ID -eq $oldId }
+        if ($old) {
+            $old | Remove-CimInstance
+            Write-ArcLog "Removed leftover VSS snapshot $oldId"
+        } else {
+            Write-ArcLog "Leftover shadow.id names $oldId, which is already gone"
+        }
+    }
+    Remove-Item -LiteralPath $shadowIdFile -Force
 }
 
 $cfg = $null
@@ -119,6 +170,22 @@ try {
     if (-not $haveMutex) { throw 'Another archive run is in progress.' }
 
     Write-ArcLog "sage-mas90-archive revision $Script:Revision starting (NoUpload=$NoUpload KeepLocal=$KeepLocal)"
+
+    # Leftovers from a crashed or killed run, before anything that can fail on
+    # config: the shadow link, then the snapshot, then the work files.
+    Remove-ShadowLink
+    Remove-LeftoverShadow
+    Get-ChildItem $workDir -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notlike 'verify-*' -and ($_.Name -like '*.7z' -or $_.Name -like '*.7z.tmp' -or ($_.Name -like '*.gpg' -and -not $KeepLocal)) } |
+        ForEach-Object { Write-ArcLog "Removing leftover $($_.Name)"; Remove-Item $_.FullName -Force }
+    # A verify run killed mid-way (SSH drop) leaves verify-<tag>.pass (the
+    # plaintext passphrase), .7z, the extract folder and the .gnupg folder.
+    # Only items older than a day, so a verify running right now is untouched.
+    $verifyCutoff = (Get-Date).AddDays(-1)
+    Get-ChildItem $workDir -Filter 'verify-*' -Force -ErrorAction SilentlyContinue |
+        Where-Object { $_.LastWriteTime -lt $verifyCutoff } |
+        ForEach-Object { Write-ArcLog "Removing leftover $($_.Name)"; Remove-Item -LiteralPath $_.FullName -Recurse -Force }
+
     if (-not (Test-Path $ConfigPath)) { throw "Config not found: $ConfigPath" }
     $cfg = Get-Content $ConfigPath -Raw | ConvertFrom-Json
     $source = if ($cfg.source) { [string]$cfg.source } else { 'C:\Sage\Sage 100\MAS90' }
@@ -127,18 +194,13 @@ try {
     Assert-SageArchiveSource -Path $source
     if (-not (Test-Path $source)) { throw "Source not found: $source" }
     if (-not $NoUpload -and -not $bucket) { throw 'config.json has no bucket.' }
+    if (-not $NoUpload -and -not $NoHeartbeat -and -not $cfg.heartbeatUrl) { throw 'config.json has no heartbeatUrl.' }
     if (-not (Test-Path $passFile)) { throw "Passphrase file missing: $passFile" }
     if ((Get-Item $passFile).Length -lt 16) { throw 'Passphrase file is shorter than 16 bytes.' }
 
     $sevenZip = Find-Exe @("$env:ProgramFiles\7-Zip\7z.exe") '7z.exe'
     $gpg      = Find-Exe @("${env:ProgramFiles(x86)}\GnuPG\bin\gpg.exe", "$env:ProgramFiles\GnuPG\bin\gpg.exe") 'gpg.exe'
     $aws      = if ($NoUpload) { $null } else { Find-Exe @("$env:ProgramFiles\Amazon\AWSCLIV2\aws.exe") 'aws.exe' }
-
-    # Leftovers from a crashed run: plaintext first, it matters most.
-    Remove-ShadowLink
-    Get-ChildItem $workDir -File -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -like '*.7z' -or $_.Name -like '*.7z.tmp' -or ($_.Name -like '*.gpg' -and -not $KeepLocal) } |
-        ForEach-Object { Write-ArcLog "Removing leftover $($_.Name)"; Remove-Item $_.FullName -Force }
 
     $workDrive = (Get-Item $workDir).PSDrive
     $freeGB = [math]::Round($workDrive.Free / 1GB, 1)
@@ -150,8 +212,14 @@ try {
     $r = Invoke-CimMethod -ClassName Win32_ShadowCopy -MethodName Create -Arguments @{ Volume = $volume; Context = 'ClientAccessible' }
     if ($r.ReturnValue -ne 0) { throw "VSS snapshot of $volume failed (Win32_ShadowCopy.Create returned $($r.ReturnValue))." }
     $shadowId = $r.ShadowID
+    Set-Content -LiteralPath $shadowIdFile -Value $shadowId -Encoding Ascii
     $shadow = Get-CimInstance Win32_ShadowCopy | Where-Object { $_.ID -eq $shadowId }
-    cmd /c mklink /d "$shadowLink" "$($shadow.DeviceObject)\" | Out-Null
+    # A missing snapshot would make the link target "\", the live drive root.
+    $device = if ($shadow) { [string]$shadow.DeviceObject } else { '' }
+    if ($device -notlike '\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy*') {
+        throw "VSS snapshot $shadowId not found or has an unexpected DeviceObject '$device'."
+    }
+    Invoke-Cmd -What 'mklink' -CmdArgs @('mklink', '/d', $shadowLink, ($device + '\'))
     $snapSource = Get-ShadowSourcePath -Source $source -ShadowRoot $shadowLink
     if (-not (Test-Path $snapSource)) { throw "Snapshot path not visible: $snapSource" }
     Write-ArcLog "VSS snapshot $shadowId of $volume mounted"
@@ -174,6 +242,7 @@ try {
     Get-CimInstance Win32_ShadowCopy | Where-Object { $_.ID -eq $shadowId } | Remove-CimInstance
     Write-ArcLog "VSS snapshot $shadowId removed"
     $shadowId = $null
+    Remove-Item -LiteralPath $shadowIdFile -Force -ErrorAction SilentlyContinue
 
     Write-ArcLog '7z t'
     Invoke-Tool -Exe $sevenZip -Arguments ('t -bd -bb0 "{0}"' -f $plain) -What '7z t'
@@ -211,28 +280,44 @@ try {
     # 5. Heartbeat.
     if (-not $NoUpload -and -not $NoHeartbeat -and $cfg.heartbeatUrl) {
         try { Invoke-RestMethod -Uri $cfg.heartbeatUrl -TimeoutSec 30 | Out-Null; Write-ArcLog 'Heartbeat sent' }
-        catch { Write-ArcLog "Heartbeat ping failed: $($_.Exception.Message)" }
+        catch { Write-ArcLog "WARNING: Heartbeat ping failed: $($_.Exception.Message)" }
     }
     Write-ArcLog ('Done in {0:N0} min' -f ((Get-Date) - $startedAt).TotalMinutes)
 }
 catch {
-    $msg = $_.Exception.Message
-    Write-ArcLog "FAILED: $msg"
+    $failure = $_
+    $msg = $failure.Exception.Message
+    # Report first: nothing below may stop /fail from going out.
+    $hbNote = $null
     if (-not $NoUpload -and -not $NoHeartbeat -and $cfg -and $cfg.heartbeatUrl) {
         try {
             Invoke-RestMethod -Uri ($cfg.heartbeatUrl.TrimEnd('/') + '/fail') -Method Post -TimeoutSec 30 `
                 -Body (Format-HeartbeatFailBody -Message $msg) -ContentType 'text/plain' | Out-Null
-            Write-ArcLog 'Failure reported to heartbeat'
-        } catch { Write-ArcLog "Heartbeat fail ping failed: $($_.Exception.Message)" }
+            $hbNote = 'Failure reported to heartbeat'
+        } catch { $hbNote = "WARNING: Heartbeat fail ping failed: $($_.Exception.Message)" }
     }
+    Write-ArcLog "FAILED: $msg"
+    Write-ArcLog "  at: $($failure.ScriptStackTrace)"
+    if ($hbNote) { Write-ArcLog $hbNote }
     exit 1
 }
 finally {
-    Remove-ShadowLink
-    if ($shadowId) {
-        Get-CimInstance Win32_ShadowCopy | Where-Object { $_.ID -eq $shadowId } | Remove-CimInstance -ErrorAction SilentlyContinue
+    # Only the run holding the mutex owns the link and the snapshot; a run that
+    # lost the race must not tear down the one in progress.
+    if ($haveMutex) {
+        try { Remove-ShadowLink }
+        catch { Write-ArcLog "WARNING: cleanup failed: shadow link ${shadowLink}: $($_.Exception.Message)" }
     }
-    if ($plain -and (Test-Path $plain)) { Remove-Item $plain -Force -ErrorAction SilentlyContinue }
+    if ($shadowId) {
+        try {
+            Get-CimInstance Win32_ShadowCopy | Where-Object { $_.ID -eq $shadowId } | Remove-CimInstance -ErrorAction Stop
+            Remove-Item -LiteralPath $shadowIdFile -Force -ErrorAction Stop
+        } catch { Write-ArcLog "WARNING: cleanup failed: VSS snapshot ${shadowId}: $($_.Exception.Message)" }
+    }
+    if ($plain -and (Test-Path $plain)) {
+        try { Remove-Item $plain -Force -ErrorAction Stop }
+        catch { Write-ArcLog "WARNING: cleanup failed: plaintext archive ${plain}: $($_.Exception.Message)" }
+    }
     $stale = Get-StaleLogs -Files @(Get-ChildItem $logDir -Filter 'archive-*.log' -ErrorAction SilentlyContinue) -Keep 24
     $stale | ForEach-Object { Remove-Item $_.FullName -Force -ErrorAction SilentlyContinue }
     if ($haveMutex) { $mutex.ReleaseMutex() }

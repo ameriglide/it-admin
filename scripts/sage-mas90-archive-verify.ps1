@@ -3,7 +3,8 @@
 # with a passphrase you supply (normally piped straight from 1Password, so the
 # check proves the 1Password copy opens it, not just the copy on the host),
 # runs a full `7z t` (every file decompressed and CRC-checked), compares the
-# entry count, and extracts one sample file. Deletes all plaintext afterwards.
+# 7z "Files:" count (files only, not folders) with -ExpectedFiles when that is
+# given, and extracts one sample file. Deletes all plaintext afterwards.
 # Run elevated. ASCII only.
 #
 #   op read "op://<vault>/<item>/password" |
@@ -20,7 +21,7 @@ param(
     [string]$WorkDir = (Join-Path $env:ProgramData 'ag-admin\sage-archive\work')
 )
 $ErrorActionPreference = 'Stop'
-$Script:Revision = "22b4281"
+$Script:Revision = "19d611b"
 
 if (-not (Test-Path $ArchivePath)) { throw "Archive not found: $ArchivePath" }
 if (-not (Test-Path $WorkDir)) { New-Item -ItemType Directory -Force $WorkDir | Out-Null }
@@ -44,6 +45,9 @@ try {
     } else { throw 'Give -PassphraseFromStdin or -PassphraseFile.' }
     $pass = $pass.TrimEnd("`r", "`n")
     if ($pass.Length -lt 16) { throw "Passphrase is only $($pass.Length) characters." }
+    # The file is written as ASCII, which would silently turn any other
+    # character into '?'. Refuse rather than test against a changed value.
+    if ($pass -match '[^\x20-\x7E]') { throw 'Passphrase contains non-printable or non-ASCII characters (value not shown).' }
     if ($AppendCR) { $pass += "`r" }
     [IO.File]::WriteAllText($passTmp, $pass, [Text.Encoding]::ASCII)
     $pass = $null
@@ -63,17 +67,21 @@ try {
     Write-Host ("7z t OK in {0:N0}s" -f ((Get-Date) - $t0).TotalSeconds)
 
     $filesLine = $test | Where-Object { $_ -match '^Files:\s+(\d+)' } | Select-Object -First 1
-    if ($ExpectedFiles -gt 0) {
+    $countChecked = $ExpectedFiles -gt 0
+    if ($countChecked) {
         $n = if ($filesLine -match '(\d+)') { [int]$Matches[1] } else { -1 }
         if ($n -ne $ExpectedFiles) { throw "Archive holds $n files, expected $ExpectedFiles." }
         Write-Host "File count matches: $n"
+    } else {
+        Write-Host "File count NOT checked (give -ExpectedFiles, from the object's files metadata)" -ForegroundColor Yellow
     }
 
     & $sevenZip x -bd -y "-o$extract" $plain $Sample | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "Extracting $Sample FAILED (exit $LASTEXITCODE)." }
     $got = Get-Item (Join-Path $extract $Sample)
     Write-Host ("Sample restored: {0} ({1:N0} bytes, modified {2:u}, sha256 {3})" -f $Sample, $got.Length, $got.LastWriteTime, (Get-FileHash $got.FullName -Algorithm SHA256).Hash.ToLowerInvariant())
-    Write-Host 'VERIFY RESULT: PASS' -ForegroundColor Green
+    if ($countChecked) { Write-Host 'VERIFY RESULT: PASS' -ForegroundColor Green }
+    else { Write-Host 'VERIFY RESULT: PASS (file count not checked)' -ForegroundColor Green }
 }
 catch {
     Write-Host "VERIFY RESULT: FAIL - $($_.Exception.Message)" -ForegroundColor Red
@@ -81,5 +89,18 @@ catch {
 }
 finally {
     foreach ($p in $passTmp, $plain) { if (Test-Path $p) { Remove-Item $p -Force -ErrorAction SilentlyContinue } }
+    # gpg 2.x starts a gpg-agent for the temp homedir; stop it so the folder
+    # can be removed. Exit code ignored.
+    if (Test-Path $gpgHome) {
+        $gpgconf = Join-Path (Split-Path $gpg -Parent) 'gpgconf.exe'
+        if (Test-Path $gpgconf) {
+            try { & $gpgconf --homedir $gpgHome --kill gpg-agent 2>&1 | Out-Null } catch { }
+        }
+    }
     foreach ($d in $extract, $gpgHome) { if (Test-Path $d) { Remove-Item $d -Recurse -Force -ErrorAction SilentlyContinue } }
+    $left = @($passTmp, $plain, $extract, $gpgHome | Where-Object { Test-Path $_ })
+    if ($left.Count -gt 0) {
+        foreach ($p in $left) { Write-Host "CLEANUP FAILED: $p" -ForegroundColor Red }
+        exit 1
+    }
 }

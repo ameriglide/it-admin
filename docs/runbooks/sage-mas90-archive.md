@@ -5,13 +5,18 @@ _last verified: 2026-12-03 (AG-1602)_
 The Sage server writes a monthly, gpg-encrypted 7-Zip archive of the **live**
 MAS90 tree (`C:\Sage\Sage 100\MAS90`, about 63 GB, 68k files as of Dec 2026)
 to the archival S3 bucket under `sage/`. When it succeeds it beats the
-Better Stack heartbeat "Sage MAS90 archival". If any step fails it POSTs the
-heartbeat's `/fail` URL with the error. The bucket name, heartbeat URL and
-host details are in mem0 (`app_id=it-admin`), not here.
+Better Stack heartbeat "Sage MAS90 archival". If a step fails after
+`config.json` has loaded, it POSTs the heartbeat's `/fail` URL with the error.
+Earlier failures (another run holds the mutex, the config is missing or
+unreadable) and a run killed by the 12h limit send nothing; they show up only
+as a missed heartbeat. The bucket name, heartbeat URL and host details are in
+mem0 (`app_id=it-admin`), not here.
 
 This replaces the `SageArchive` task on the TierPoint sage-server. After the
 Aug 29, 2026 cutover that task kept archiving sage-server's frozen copy, so
 the Sep, Oct and Nov 2026 objects are the old server's data, not live data.
+sage-server was decommissioned on 2026-12-02, so its task no longer runs or
+writes to `sage/`.
 
 ## What runs
 
@@ -53,8 +58,8 @@ role holds:
 
 The script uses the default credential chain, so no key sits on the box.
 Don't add S3 rights to `sage-ssm-role`, which sage-portal still uses. Don't
-use the `sage-migration` user's key, which is what sage-server used: that
-user also has IAMFullAccess, EC2FullAccess and SSMFullAccess.
+use the old migration IAM user's access key, which is what sage-server used:
+it is over-privileged. The details are in mem0 (`app_id=it-admin`).
 
 The bucket has Object Lock (GOVERNANCE, 1 year) and versioning, so the
 uploader cannot destroy past archives even if its credential leaks.
@@ -62,7 +67,7 @@ uploader cannot destroy past archives even if its credential leaks.
 ## Install or update
 
 Copy the four scripts over (`scp -O`; see mem0 on Windows scp). Then run
-them from an elevated session on the server:
+the installer from an elevated session on the server:
 
 ```powershell
 cd C:\Temp
@@ -76,14 +81,19 @@ op read "op://IT/Sage archive passphrase sage-server/password" |
   ssh <sage-host> 'powershell -NoProfile -File C:\Temp\install-sage-mas90-archive.ps1 -PassphraseFromStdin'
 ```
 
-The installer reports only the byte count (48). If you re-run it without
-parameters, it keeps the existing config and passphrase. `-Uninstall`
-removes the task and the scripts but leaves the config, passphrase and logs.
+The installer reports only the byte count, which you can compare with the
+length of the 1Password item. If you re-run it without parameters, it keeps
+the existing config and passphrase. `-Day` and `-At` are not stored, though:
+each run re-registers the task at the schedule you pass, or the default (the
+15th at 20:00) if you pass none. `-Uninstall` removes the task and the
+scripts but leaves the config, passphrase and logs.
 
 ## Run it by hand
 
 The task's load is mostly 4 of 8 cores for 2 to 3 hours, at below-normal
-priority. Run it after hours.
+priority. Run it after hours. The local test below needs an elevated
+session, both for VSS and because the folder is limited to SYSTEM and
+Administrators.
 
 ```powershell
 Start-ScheduledTask 'AG Sage MAS90 Archive'                # full run as SYSTEM
@@ -99,10 +109,25 @@ file. It also compares the file count and extracts one sample file, then
 deletes all plaintext. Pipe the passphrase from 1Password. That proves the
 1Password copy opens the archive, not only the copy on the box.
 
+First download the object on the server. The host role has `s3:GetObject` on
+`sage/`. Use a folder outside `work\`: the next scheduled run deletes
+anything left in `work\` as a leftover. Read `-ExpectedFiles` from the
+object's `files` metadata; without it the script prints "File count NOT
+checked" and skips that check.
+
+```powershell
+aws s3api head-object --bucket <bucket> --key sage/<object> --query Metadata
+aws s3 cp s3://<bucket>/sage/<object> C:\Temp\verify\<object>
+```
+
+Then run the verify script against the download:
+
 ```bash
 op read "op://IT/Sage archive passphrase sage-server/password" |
-  ssh <sage-host> 'powershell -NoProfile -File C:\ProgramData\ag-admin\sage-archive\sage-mas90-archive-verify.ps1 -ArchivePath <path.7z.gpg> -PassphraseFromStdin -ExpectedFiles <files metadata>'
+  ssh <sage-host> 'powershell -NoProfile -File C:\ProgramData\ag-admin\sage-archive\sage-mas90-archive-verify.ps1 -ArchivePath C:\Temp\verify\<object> -PassphraseFromStdin -ExpectedFiles <files metadata>'
 ```
+
+Delete `C:\Temp\verify\<object>` afterwards.
 
 To restore by hand anywhere: download the object (Glacier IR reads are
 immediate). Then `gpg --decrypt` it with the passphrase and `7z x` it. Objects

@@ -7,12 +7,22 @@ Describe 'New-SageArchiveName' {
         $when = [datetime]::new(2026, 12, 16, 1, 0, 5, [DateTimeKind]::Utc)
         New-SageArchiveName -When $when | Should -Be 'sage-MAS90-20261216T010005Z.7z.gpg'
     }
+    It 'converts a local-kind time to UTC' {
+        $when = [datetime]::new(2026, 12, 16, 1, 0, 5, [DateTimeKind]::Utc)
+        New-SageArchiveName -When $when.ToLocalTime() | Should -Be 'sage-MAS90-20261216T010005Z.7z.gpg'
+    }
 }
 
 Describe 'Join-S3Key' {
     It 'joins with exactly one slash' {
         Join-S3Key -Prefix 'sage/' -Name 'a.gpg' | Should -Be 'sage/a.gpg'
         Join-S3Key -Prefix '/sage' -Name 'a.gpg' | Should -Be 'sage/a.gpg'
+    }
+    It 'returns the bare name for an empty prefix' {
+        Join-S3Key -Prefix '' -Name 'a.gpg' | Should -Be 'a.gpg'
+    }
+    It 'returns the bare name for a slash-only prefix' {
+        Join-S3Key -Prefix '/' -Name 'a.gpg' | Should -Be 'a.gpg'
     }
 }
 
@@ -23,6 +33,9 @@ Describe 'Assert-SageArchiveSource' {
     }
     It 'refuses the migration copy' {
         { Assert-SageArchiveSource -Path 'C:\sage-migrate\extract\MAS90' } | Should -Throw '*migration copy*'
+    }
+    It 'refuses the migration copy on another drive in uppercase' {
+        { Assert-SageArchiveSource -Path 'D:\SAGE-MIGRATE\extract\MAS90' } | Should -Throw '*migration copy*'
     }
     It 'refuses a path that is not a MAS90 root' {
         { Assert-SageArchiveSource -Path 'C:\Sage\Sage 100\MAS90\MAS_System' } | Should -Throw '*MAS90*'
@@ -57,6 +70,13 @@ Describe 'Get-StaleLogs' {
         $f = 1..5 | ForEach-Object { [pscustomobject]@{ Name = "l$_"; LastWriteTime = (Get-Date).AddDays(-$_) } }
         (Get-StaleLogs -Files $f -Keep 3).Name | Should -Be @('l4', 'l5')
     }
+    It 'returns nothing when exactly at the limit' {
+        $f = 1..3 | ForEach-Object { [pscustomobject]@{ Name = "l$_"; LastWriteTime = (Get-Date).AddDays(-$_) } }
+        @(Get-StaleLogs -Files $f -Keep 3).Count | Should -Be 0
+    }
+    It 'returns nothing for an empty list' {
+        @(Get-StaleLogs -Files @() -Keep 24).Count | Should -Be 0
+    }
 }
 
 Describe 'Format-HeartbeatFailBody' {
@@ -65,5 +85,12 @@ Describe 'Format-HeartbeatFailBody' {
     }
     It 'truncates long messages' {
         (Format-HeartbeatFailBody -Message ('x' * 2000) -Computer 'H').Length | Should -BeLessThan 1000
+    }
+    It 'marks a truncated message' {
+        Format-HeartbeatFailBody -Message ('x' * 2000) -Computer 'H' | Should -BeLike '* `[truncated`]'
+    }
+    It 'leaves a message under the limit unchanged' {
+        $msg = 'y' * 900
+        Format-HeartbeatFailBody -Message $msg -Computer 'H' | Should -Be "sage-mas90-archive on H: $msg"
     }
 }

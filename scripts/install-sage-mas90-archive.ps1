@@ -3,13 +3,23 @@
 # server: copies the archive scripts to ProgramData\ag-admin\sage-archive
 # (locked to SYSTEM + Administrators), writes config.json, optionally stores
 # the gpg passphrase, and registers the 'AG Sage MAS90 Archive' task (SYSTEM,
-# monthly). Run elevated from the folder holding the scripts. ASCII only.
+# monthly). Run elevated; the three archive scripts must sit in the same
+# folder as this installer (sources resolve from $PSScriptRoot). ASCII only.
 #
 #   .\install-sage-mas90-archive.ps1 -HeartbeatUrl <url> -Bucket <bucket>
-#   <passphrase line> | .\install-sage-mas90-archive.ps1 -PassphraseFromStdin   # store/replace the passphrase
-#   .\install-sage-mas90-archive.ps1 -Uninstall                           # keeps logs and passphrase
+#   .\install-sage-mas90-archive.ps1 -Uninstall      # keeps logs, config and passphrase
 #
-# Parameters left out keep their value from an existing config.json.
+# Store/replace the passphrase (from an external shell, e.g. the Mac):
+#   op read "op://<vault>/<item>/password" | ssh <host> 'powershell -NoProfile -File C:\Temp\install-sage-mas90-archive.ps1 -PassphraseFromStdin'
+# The passphrase must arrive on the process's real stdin (powershell -File run
+# from an external shell or ssh). Piping into the script from inside a
+# PowerShell session fills $input, not stdin, so ReadLine would wait on the
+# keyboard and echo what is typed.
+#
+# Config parameters (-HeartbeatUrl, -Bucket, -Prefix, -Source, -AwsProfile)
+# left out keep their value from an existing config.json. -Day and -At are not
+# stored: every run re-registers the task with the values given, or the
+# defaults (15th at 20:00) when they are left out.
 param(
     [string]$HeartbeatUrl,
     [string]$Bucket,
@@ -24,7 +34,7 @@ param(
     [switch]$Uninstall
 )
 $ErrorActionPreference = 'Stop'
-$Script:Revision = "22b4281"
+$Script:Revision = "19d611b"
 
 $taskName = 'AG Sage MAS90 Archive'
 $destDir  = Join-Path $env:ProgramData 'ag-admin\sage-archive'
@@ -33,9 +43,14 @@ $passFile = Join-Path $destDir 'passphrase.dat'
 $scripts  = 'sage-mas90-archive.ps1', 'sage-mas90-archive-lib.ps1', 'sage-mas90-archive-verify.ps1'
 
 if ($Uninstall) {
-    Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+    if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
+        Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
+        Write-Host "  Removed task '$taskName'." -ForegroundColor Green
+    } else {
+        Write-Host "  Task '$taskName' was not registered." -ForegroundColor Yellow
+    }
     foreach ($s in $scripts) { Remove-Item (Join-Path $destDir $s) -ErrorAction SilentlyContinue }
-    Write-Host "  Removed task '$taskName' and the scripts. Logs, config and passphrase left in $destDir." -ForegroundColor Green
+    Write-Host "  Removed the scripts (if present). Logs, config and passphrase left in $destDir."
     return
 }
 
@@ -65,15 +80,21 @@ if ($PSBoundParameters.ContainsKey('Source'))       { $cfg.source = $Source }
 if ($PSBoundParameters.ContainsKey('AwsProfile'))   { $cfg.awsProfile = $AwsProfile }
 [IO.File]::WriteAllText($cfgPath, ($cfg | ConvertTo-Json), [Text.Encoding]::ASCII)
 Write-Host "  Config: bucket=$($cfg.bucket) prefix=$($cfg.prefix) source=$($cfg.source) heartbeat=$(if ($cfg.heartbeatUrl) { 'set' } else { 'NOT SET' }) awsProfile=$(if ($cfg.awsProfile) { $cfg.awsProfile } else { '(default chain)' })"
+if (-not $cfg.heartbeatUrl) {
+    Write-Warning "No heartbeatUrl in config; the archive runner will refuse to run without one unless it is run with -NoUpload or -NoHeartbeat. Re-run with -HeartbeatUrl <url>."
+}
 
-# 4. Passphrase: written with no trailing newline. A CRLF here is the bug that
-#    made the June 2026 sage-server archives need passphrase+CR to decrypt.
+# 4. Passphrase: written with no trailing newline. A trailing CR here was a bug
+#    (fixed 2026-06-16): objects created before 2026-06-16 need passphrase+CR
+#    to decrypt.
 if ($PassphraseFromStdin) {
     # ReadLine, not ReadToEnd: Windows OpenSSH never delivers EOF to the
     # PowerShell child, so ReadToEnd hangs. Pipe the value WITH a newline.
     $pass = [Console]::In.ReadLine()
     if ($null -eq $pass) { throw 'No passphrase on stdin.' }
     $pass = $pass.TrimEnd("`r", "`n")
+    # Written as ASCII below, which would silently turn other characters into '?'.
+    if ($pass -match '[^\x20-\x7E]') { throw 'Passphrase from stdin contains non-printable or non-ASCII characters.' }
     if ($pass.Length -lt 16) { throw "Passphrase from stdin is only $($pass.Length) characters." }
     [IO.File]::WriteAllText($passFile, $pass, [Text.Encoding]::ASCII)
     $pass = $null
@@ -124,7 +145,8 @@ $xml = @"
   </Actions>
 </Task>
 "@
-Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
-Register-ScheduledTask -TaskName $taskName -Xml $xml | Out-Null
+# -Force replaces an existing task in place, so a failed registration leaves
+# the old task intact rather than no task at all.
+Register-ScheduledTask -TaskName $taskName -Xml $xml -Force | Out-Null
 $next = (Get-ScheduledTaskInfo -TaskName $taskName).NextRunTime
 Write-Host "  Registered '$taskName' (SYSTEM, day $Day at $At local). Next run: $next" -ForegroundColor Green
