@@ -67,15 +67,17 @@ Run `./bin/copy` and pick, in order:
      source via the telemetry API (vector platform, `us_east`, 90-day logs +
      metrics), and saves its token and ingest host to `ag-admin-runtime`.
    - Idempotent: re-running reuses the existing source.
-   - Skip this for a server that already has a `VECTOR_SOURCE_TOKEN_*` in
-     `ag-admin-runtime`.
+   - Skip this for a server that already has both `VECTOR_SOURCE_TOKEN_<HOST>`
+     and `VECTOR_SOURCE_INGEST_<HOST>` in `ag-admin-runtime`; re-running is
+     harmless if unsure.
 
 2. **"Server monitoring — install watchdog + heartbeat (+ Vector) on a sage-*
    server..."**
    - Choose the server. Copies a PowerShell one-liner to your clipboard.
    - On the server, open an **admin PowerShell** and paste it. It downloads
      `install-tailscale-watchdog.ps1` from the public repo and runs it with the
-     uptime token (and the Vector source token if present).
+     uptime token (and the Vector source token + ingest host when both are
+     present).
    - If the server has no `VECTOR_SOURCE_TOKEN_*` / `VECTOR_SOURCE_INGEST_*` in
      `ag-admin-runtime`, the command uses `-SkipVector`
      (watchdog + heartbeat only) and warns you — provision the source first to

@@ -374,9 +374,9 @@ new_tailscale_key() {
 # Stack heartbeat (+ Vector host_metrics).  See docs/runbooks/server-monitoring.md
 # ---------------------------------------------------------------------------
 
-# Map a server name to its VECTOR_SOURCE_TOKEN_<HOST> .env variable name.
+# Map a server name to its VECTOR_SOURCE_TOKEN_<HOST> variable name (stored in the ag-admin-runtime 1Password item).
 _vector_token_var() { echo "VECTOR_SOURCE_TOKEN_$(printf '%s' "$1" | tr 'a-z-' 'A-Z_')"; }
-# Map a server name to its VECTOR_SOURCE_INGEST_<HOST> .env variable name.
+# Map a server name to its VECTOR_SOURCE_INGEST_<HOST> variable name (stored in the ag-admin-runtime 1Password item).
 _vector_ingest_var() { echo "VECTOR_SOURCE_INGEST_$(printf '%s' "$1" | tr 'a-z-' 'A-Z_')"; }
 # Map a server name to its TAILNET_ANCHORS_<HOST> .env variable name.
 _anchors_var() { echo "TAILNET_ANCHORS_$(printf '%s' "$1" | tr 'a-z-' 'A-Z_')"; }
