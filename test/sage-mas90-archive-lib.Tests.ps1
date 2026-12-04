@@ -7,6 +7,10 @@ Describe 'New-SageArchiveName' {
         $when = [datetime]::new(2026, 12, 16, 1, 0, 5, [DateTimeKind]::Utc)
         New-SageArchiveName -When $when | Should -Be 'sage-MAS90-20261216T010005Z.7z.gpg'
     }
+    It 'uses a 24-hour clock for afternoon and evening times' {
+        $when = [datetime]::new(2026, 12, 16, 23, 4, 5, [DateTimeKind]::Utc)
+        New-SageArchiveName -When $when | Should -Be 'sage-MAS90-20261216T230405Z.7z.gpg'
+    }
     It 'converts a local-kind time to UTC' {
         $when = [datetime]::new(2026, 12, 16, 1, 0, 5, [DateTimeKind]::Utc)
         New-SageArchiveName -When $when.ToLocalTime() | Should -Be 'sage-MAS90-20261216T010005Z.7z.gpg'

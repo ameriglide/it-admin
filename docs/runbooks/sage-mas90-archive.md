@@ -12,10 +12,12 @@ and show up only as a missed heartbeat:
   be created;
 - another run holds the lock;
 - `config.json` is missing or unreadable;
+- `config.json` has no `heartbeatUrl`, so there is nowhere to report to;
 - a run is killed by the 12h limit or a reboot;
-- the success ping itself fails, which is only logged.
+- the success ping itself fails, which is only logged;
+- the `/fail` POST itself fails, which is only logged.
 
-Every other failure POSTs the heartbeat's `/fail` URL with the error. That
+Every other failure tries to POST the heartbeat's `/fail` URL with the error. That
 includes the leftover sweep at the start of a run and a bad
 `passphrase.dat`. The bucket name, heartbeat URL and host details are in
 mem0 (`app_id=it-admin`), not here.
@@ -47,7 +49,11 @@ The run, in order:
    deleted straight after.
 4. `aws s3 cp` with `GLACIER_IR` storage. The object's metadata records
    `sha256` (of the `.gpg`), `plain-sha256` (of the `.7z`) and `files`
-   (the source file count). The script then checks the uploaded size.
+   (the source file count). The script then runs `head-object` and checks
+   the uploaded size and the `sha256` metadata. The metadata check only
+   proves the metadata was stored; it is not a hash of the stored bytes.
+   Content integrity comes from the size check and the AWS CLI's transfer
+   checksums.
 5. The heartbeat.
 
 It refuses any source under `C:\sage-migrate` (the Aug 28 migration copy has

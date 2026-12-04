@@ -12,7 +12,9 @@
 #      see the 1Password item notes for the old CR quirk), then decrypt the
 #      result to a hash and compare it with the .7z: a roundtrip check.
 #   4. Delete the plaintext .7z, upload the .gpg to S3 (GLACIER_IR), check
-#      the uploaded size and sha256 metadata with head-object.
+#      the uploaded size and sha256 metadata with head-object. The metadata
+#      check proves only what was stored; content integrity rests on the size
+#      check and the AWS CLI's own transfer checksums.
 #   5. Beat the Better Stack heartbeat; on a failure after config.json has
 #      loaded, POST <url>/fail. config.json loads before the leftover sweep,
 #      so a sweep failure is reported too. These cannot reach Better Stack
@@ -20,6 +22,9 @@
 #        - the lib missing, or the folders failing to create;
 #        - another run holding the mutex;
 #        - config.json missing or unreadable;
+#        - a config.json with no heartbeatUrl (the run throws, but there is
+#          no URL to POST to);
+#        - a failed /fail POST, which is only logged;
 #        - a run killed by the task's time limit or a reboot;
 #        - a failed success ping, which is only logged.
 #
@@ -49,7 +54,7 @@ param(
 $ErrorActionPreference = 'Stop'
 # PS 5.1 can default to Ssl3/Tls only; Better Stack needs TLS 1.2.
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-$Script:Revision = "13c8779"
+$Script:Revision = "10d2098"
 
 . (Join-Path $PSScriptRoot 'sage-mas90-archive-lib.ps1')
 
@@ -209,14 +214,14 @@ try {
     # snapshot, then the work files.
     Remove-ShadowLink
     Remove-LeftoverShadow
-    Get-ChildItem $workDir -File -ErrorAction SilentlyContinue |
+    Get-ChildItem $workDir -File -ErrorAction Stop |
         Where-Object { $_.Name -notlike 'verify-*' -and ($_.Name -like '*.7z' -or $_.Name -like '*.7z.tmp' -or ($_.Name -like '*.gpg' -and -not $KeepLocal)) } |
         ForEach-Object { Write-ArcLog "Removing leftover $($_.Name)"; Remove-Item $_.FullName -Force }
     # A verify run killed mid-way (SSH drop) leaves verify-<tag>.pass (the
     # plaintext passphrase), .7z, the extract folder and the .gnupg folder.
     # Only items older than a day, so a verify running right now is untouched.
     $verifyCutoff = (Get-Date).AddDays(-1)
-    Get-ChildItem $workDir -Filter 'verify-*' -Force -ErrorAction SilentlyContinue |
+    Get-ChildItem $workDir -Filter 'verify-*' -Force -ErrorAction Stop |
         Where-Object { $_.LastWriteTime -lt $verifyCutoff } |
         ForEach-Object { Write-ArcLog "Removing leftover $($_.Name)"; Remove-Item -LiteralPath $_.FullName -Recurse -Force }
 
@@ -315,8 +320,9 @@ try {
         if ($remote -ne $size) { throw "Uploaded size $remote does not match local $size." }
         $remoteSha = ''
         if ($head.Metadata -and $head.Metadata.sha256) { $remoteSha = ([string]$head.Metadata.sha256).ToLowerInvariant() }
+        # Checks the stored metadata echoes what we sent, not the object bytes.
         if ($remoteSha -ne $cipherHash) { throw "Uploaded sha256 metadata '$remoteSha' does not match local $cipherHash." }
-        Write-ArcLog "Uploaded and checked (size, sha256): s3://$bucket/$key ($size bytes)"
+        Write-ArcLog "Uploaded and checked (size, sha256 metadata): s3://$bucket/$key ($size bytes)"
         if (-not $KeepLocal) { Remove-Item $cipher -Force; Write-ArcLog 'Removed local .gpg' }
     }
 

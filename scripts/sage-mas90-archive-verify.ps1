@@ -21,7 +21,7 @@ param(
     [string]$WorkDir = (Join-Path $env:ProgramData 'ag-admin\sage-archive\work')
 )
 $ErrorActionPreference = 'Stop'
-$Script:Revision = "13c8779"
+$Script:Revision = "10d2098"
 
 # Everything finally touches is a plain path string, set before the try, so
 # finally never trips over an undefined variable.
@@ -62,13 +62,19 @@ try {
     New-Item -ItemType Directory -Force $gpgHome | Out-Null
 
     $t0 = Get-Date
-    & $gpg --homedir $gpgHome --batch --yes --quiet --pinentry-mode loopback --passphrase-file $passTmp --output $plain --decrypt $ArchivePath
+    # Native calls run with EAP relaxed locally: under PS 5.1 a redirected
+    # stderr line becomes a terminating NativeCommandError when EAP is Stop,
+    # so a harmless warning would turn a good archive into FAIL. Success is
+    # judged by $LASTEXITCODE only.
+    & { $ErrorActionPreference = 'Continue'; & $gpg --homedir $gpgHome --batch --yes --quiet --pinentry-mode loopback --passphrase-file $passTmp --output $plain --decrypt $ArchivePath 2>&1 } |
+        ForEach-Object { Write-Host "  gpg: $_" }
     if ($LASTEXITCODE -ne 0) { throw "gpg decrypt FAILED (exit $LASTEXITCODE)." }
     Remove-Item $passTmp -Force
     Write-Host ("Decrypt OK: {0:N0} bytes in {1:N0}s" -f (Get-Item $plain).Length, ((Get-Date) - $t0).TotalSeconds)
 
     $t0 = Get-Date
-    $test = & $sevenZip t -bd $plain
+    # Stringify so stderr ErrorRecords parse like ordinary lines.
+    $test = @(& { $ErrorActionPreference = 'Continue'; & $sevenZip t -bd $plain 2>&1 } | ForEach-Object { "$_" })
     if ($LASTEXITCODE -ne 0) { $test | Select-Object -Last 20 | Write-Host; throw "7z t FAILED (exit $LASTEXITCODE)." }
     $test | Where-Object { $_ -match '^(Everything is Ok|Folders:|Files:|Size:|Compressed:)' } | ForEach-Object { Write-Host "  $_" }
     Write-Host ("7z t OK in {0:N0}s" -f ((Get-Date) - $t0).TotalSeconds)
@@ -83,8 +89,8 @@ try {
         Write-Host "File count NOT checked (give -ExpectedFiles, from the object's files metadata)" -ForegroundColor Yellow
     }
 
-    & $sevenZip x -bd -y "-o$extract" $plain $Sample | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "Extracting $Sample FAILED (exit $LASTEXITCODE)." }
+    $xOut = @(& { $ErrorActionPreference = 'Continue'; & $sevenZip x -bd -y "-o$extract" $plain $Sample 2>&1 } | ForEach-Object { "$_" })
+    if ($LASTEXITCODE -ne 0) { $xOut | Select-Object -Last 20 | Write-Host; throw "Extracting $Sample FAILED (exit $LASTEXITCODE)." }
     $got = Get-Item (Join-Path $extract $Sample)
     Write-Host ("Sample restored: {0} ({1:N0} bytes, modified {2:u}, sha256 {3})" -f $Sample, $got.Length, $got.LastWriteTime, (Get-FileHash $got.FullName -Algorithm SHA256).Hash.ToLowerInvariant())
     if ($countChecked) { Write-Host 'VERIFY RESULT: PASS' -ForegroundColor Green }
@@ -108,7 +114,10 @@ finally {
     if (Test-Path $gpgHome) {
         $gpgconf = Join-Path (Split-Path $gpg -Parent) 'gpgconf.exe'
         if (Test-Path $gpgconf) {
-            try { & $gpgconf --homedir $gpgHome --kill gpg-agent 2>&1 | Out-Null }
+            try {
+                & { $ErrorActionPreference = 'Continue'; & $gpgconf --homedir $gpgHome --kill gpg-agent 2>&1 } | Out-Null
+                if ($LASTEXITCODE -ne 0) { Write-Host "gpgconf --kill gpg-agent exited $LASTEXITCODE" -ForegroundColor Yellow }
+            }
             catch { Write-Host "gpgconf --kill gpg-agent failed: $($_.Exception.Message)" -ForegroundColor Yellow }
         }
     }
