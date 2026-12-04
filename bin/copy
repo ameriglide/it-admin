@@ -484,8 +484,10 @@ install_linux_host_metrics() {
 }
 
 # Emit the remote PowerShell one-liner that installs the watchdog + heartbeat
-# (and bundles Vector host_metrics when the server has a source token
-# present). Uptime token is required; Vector token is optional.
+# (and bundles Vector host_metrics when both VECTOR_SOURCE_TOKEN_<HOST> and
+# VECTOR_SOURCE_INGEST_<HOST> are available; otherwise emits -SkipVector).
+# The installer requires the Better Stack uptime token; if
+# BETTERSTACK_UPTIME_TOKEN is unset, a placeholder is emitted for you to fill in.
 install_server_monitoring() {
   local server
   if [[ -z "$(_servers)" ]]; then echo >&2 "  ⚠  SERVERS_MONITORED not set in .env"; return 1; fi
