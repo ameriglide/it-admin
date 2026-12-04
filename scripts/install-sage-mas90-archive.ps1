@@ -34,7 +34,7 @@ param(
     [switch]$Uninstall
 )
 $ErrorActionPreference = 'Stop'
-$Script:Revision = "19d611b"
+$Script:Revision = "13c8779"
 
 $taskName = 'AG Sage MAS90 Archive'
 $destDir  = Join-Path $env:ProgramData 'ag-admin\sage-archive'
@@ -49,8 +49,27 @@ if ($Uninstall) {
     } else {
         Write-Host "  Task '$taskName' was not registered." -ForegroundColor Yellow
     }
-    foreach ($s in $scripts) { Remove-Item (Join-Path $destDir $s) -ErrorAction SilentlyContinue }
-    Write-Host "  Removed the scripts (if present). Logs, config and passphrase left in $destDir."
+    $removed = 0
+    $failed  = 0
+    foreach ($s in $scripts) {
+        $p = Join-Path $destDir $s
+        if (Test-Path $p) {
+            try {
+                Remove-Item $p -Force -ErrorAction Stop
+                Write-Host "  Removed $p." -ForegroundColor Green
+                $removed++
+            } catch {
+                Write-Warning "Could not remove ${p}: $($_.Exception.Message)"
+                $failed++
+            }
+        }
+    }
+    if ($failed -gt 0) {
+        Write-Warning "$failed script(s) could not be removed; see the warnings above."
+    } elseif ($removed -eq 0) {
+        Write-Host "  No scripts were present in $destDir."
+    }
+    Write-Host "  Logs, config and passphrase left in $destDir."
     return
 }
 
@@ -84,9 +103,9 @@ if (-not $cfg.heartbeatUrl) {
     Write-Warning "No heartbeatUrl in config; the archive runner will refuse to run without one unless it is run with -NoUpload or -NoHeartbeat. Re-run with -HeartbeatUrl <url>."
 }
 
-# 4. Passphrase: written with no trailing newline. A trailing CR here was a bug
-#    (fixed 2026-06-16): objects created before 2026-06-16 need passphrase+CR
-#    to decrypt.
+# 4. Passphrase: this installer writes it with no trailing newline. The old
+#    sage-server setup wrote a trailing CR until 2026-06-16, so objects from
+#    before then need the passphrase plus a CR to decrypt (verify -AppendCR).
 if ($PassphraseFromStdin) {
     # ReadLine, not ReadToEnd: Windows OpenSSH never delivers EOF to the
     # PowerShell child, so ReadToEnd hangs. Pipe the value WITH a newline.

@@ -5,11 +5,19 @@ _last verified: 2026-12-03 (AG-1602)_
 The Sage server writes a monthly, gpg-encrypted 7-Zip archive of the **live**
 MAS90 tree (`C:\Sage\Sage 100\MAS90`, about 63 GB, 68k files as of Dec 2026)
 to the archival S3 bucket under `sage/`. When it succeeds it beats the
-Better Stack heartbeat "Sage MAS90 archival". If a step fails after
-`config.json` has loaded, it POSTs the heartbeat's `/fail` URL with the error.
-Earlier failures (another run holds the mutex, the config is missing or
-unreadable) and a run killed by the 12h limit send nothing; they show up only
-as a missed heartbeat. The bucket name, heartbeat URL and host details are in
+Better Stack heartbeat "Sage MAS90 archival". These failures send nothing
+and show up only as a missed heartbeat:
+
+- the scripts are missing, or the folders under the script directory can't
+  be created;
+- another run holds the lock;
+- `config.json` is missing or unreadable;
+- a run is killed by the 12h limit or a reboot;
+- the success ping itself fails, which is only logged.
+
+Every other failure POSTs the heartbeat's `/fail` URL with the error. That
+includes the leftover sweep at the start of a run and a bad
+`passphrase.dat`. The bucket name, heartbeat URL and host details are in
 mem0 (`app_id=it-admin`), not here.
 
 This replaces the `SageArchive` task on the TierPoint sage-server. After the
@@ -81,8 +89,21 @@ op read "op://IT/Sage archive passphrase sage-server/password" |
   ssh <sage-host> 'powershell -NoProfile -File C:\Temp\install-sage-mas90-archive.ps1 -PassphraseFromStdin'
 ```
 
+This runs the installer from `C:\Temp`, and the installer copies the three
+archive scripts before it stores the passphrase. So the three scripts must
+still be beside it in `C:\Temp`; if they are gone, the run fails before the
+passphrase is written. Copy them back first. The runner refuses a
+`passphrase.dat` that contains CR, LF or any other non-printable byte.
+
 The installer reports only the byte count, which you can compare with the
-length of the 1Password item. If you re-run it without parameters, it keeps
+length of the 1Password item. That does not prove the content matches. The
+runner's own decrypt check uses the passphrase stored on the box, so it can't
+catch a wrong one either. After storing or replacing the passphrase, do a
+manual run (below), then verify the result with the passphrase from 1Password
+(see "Restore and verify"). That is the only check that the box's copy
+matches 1Password.
+
+If you re-run it without parameters, it keeps
 the existing config and passphrase. `-Day` and `-At` are not stored, though:
 each run re-registers the task at the schedule you pass, or the default (the
 15th at 20:00) if you pass none. `-Uninstall` removes the task and the
@@ -110,8 +131,9 @@ deletes all plaintext. Pipe the passphrase from 1Password. That proves the
 1Password copy opens the archive, not only the copy on the box.
 
 First download the object on the server. The host role has `s3:GetObject` on
-`sage/`. Use a folder outside `work\`: the next scheduled run deletes
-anything left in `work\` as a leftover. Read `-ExpectedFiles` from the
+`sage/`. Use a folder outside `work\`: each run starts by deleting leftover
+`.7z` and `.gpg` files in `work\`, and `verify-*` items there older than a
+day. Read `-ExpectedFiles` from the
 object's `files` metadata; without it the script prints "File count NOT
 checked" and skips that check.
 
@@ -155,5 +177,5 @@ should add a few dollars a month.
 
 To restore, open the vault in the AWS Backup console, choose the recovery
 point, then Restore. That creates a new instance; the running one is left
-alone. Before switching over, attach the new instance to `sage-host-role`
-and check the Tailscale and Sage licensing state.
+alone. Before switching over, attach the `sage-host-role` instance profile
+to the new instance and check the Tailscale and Sage licensing state.

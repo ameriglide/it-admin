@@ -12,16 +12,22 @@
 #      see the 1Password item notes for the old CR quirk), then decrypt the
 #      result to a hash and compare it with the .7z: a roundtrip check.
 #   4. Delete the plaintext .7z, upload the .gpg to S3 (GLACIER_IR), check
-#      the uploaded size.
+#      the uploaded size and sha256 metadata with head-object.
 #   5. Beat the Better Stack heartbeat; on a failure after config.json has
-#      loaded, POST <url>/fail. Failures before that (mutex held by another
-#      run, config missing or unreadable) cannot reach Better Stack and show
-#      up only as a missed heartbeat.
+#      loaded, POST <url>/fail. config.json loads before the leftover sweep,
+#      so a sweep failure is reported too. These cannot reach Better Stack
+#      and show up only as a missed heartbeat:
+#        - the lib missing, or the folders failing to create;
+#        - another run holding the mutex;
+#        - config.json missing or unreadable;
+#        - a run killed by the task's time limit or a reboot;
+#        - a failed success ping, which is only logged.
 #
 # The S3 region is fixed at us-east-1 (the --region on the aws calls below).
 #
 #   .\sage-mas90-archive.ps1                       # the scheduled run
-#   .\sage-mas90-archive.ps1 -NoUpload -KeepLocal  # local test, no S3, no heartbeat
+#   .\sage-mas90-archive.ps1 -NoUpload -KeepLocal  # local test, no S3, no heartbeat,
+#                                                  # and older .gpg files in work\ kept
 #
 # Config (config.json next to this script, written by the installer):
 #   { "heartbeatUrl": "...", "bucket": "...", "prefix": "sage/",
@@ -33,7 +39,9 @@ param(
     [switch]$NoUpload,
     # Don't ping Better Stack (success or failure).
     [switch]$NoHeartbeat,
-    # Keep the encrypted .gpg in the work folder after the run.
+    # Keep this run's .gpg in work\ after a successful upload, and skip the
+    # startup sweep of older .gpg files in work\. -NoUpload alone already
+    # keeps this run's .gpg. The next scheduled run (no -KeepLocal) deletes it.
     [switch]$KeepLocal,
     # Minimum free space on the work volume before starting.
     [int]$MinFreeGB = 40
@@ -41,7 +49,7 @@ param(
 $ErrorActionPreference = 'Stop'
 # PS 5.1 can default to Ssl3/Tls only; Better Stack needs TLS 1.2.
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-$Script:Revision = "19d611b"
+$Script:Revision = "13c8779"
 
 . (Join-Path $PSScriptRoot 'sage-mas90-archive-lib.ps1')
 
@@ -133,6 +141,26 @@ function Invoke-Cmd {
     }
 }
 
+function Get-S3ObjectHead {
+    # Runs aws s3api head-object and returns its JSON as an object. EAP is
+    # relaxed locally, as in Invoke-Cmd, so aws's stderr captured by 2>&1
+    # reaches the thrown message instead of being lost.
+    param([string]$Aws, [string]$Bucket, [string]$Key, [string]$AwsProfile)
+    $ErrorActionPreference = 'Continue'
+    $awsArgs = @('s3api', 'head-object', '--bucket', $Bucket, '--key', $Key, '--output', 'json', '--region', 'us-east-1')
+    if ($AwsProfile) { $awsArgs += @('--profile', $AwsProfile) }
+    $out = & $Aws @awsArgs 2>&1
+    $code = $LASTEXITCODE
+    if ($code -ne 0) {
+        $text = (@($out) | ForEach-Object { "$_" }) -join ' '
+        throw "aws s3api head-object failed after upload (exit $code): $text"
+    }
+    $ErrorActionPreference = 'Stop'
+    # String lines only: any ErrorRecord (stderr noise on success) is not JSON.
+    $json = (@($out) | Where-Object { $_ -is [string] }) -join "`n"
+    return ($json | ConvertFrom-Json)
+}
+
 function Remove-ShadowLink {
     # Get-Item, not Test-Path: Test-Path is false for a dangling link, which is
     # exactly what a crashed run leaves once its snapshot is gone.
@@ -163,6 +191,7 @@ function Remove-LeftoverShadow {
 $cfg = $null
 $shadowId = $null
 $plain = $null
+$gpg = $null
 $mutex = New-Object Threading.Mutex($false, 'Global\AgSageMas90Archive')
 $haveMutex = $false
 try {
@@ -171,8 +200,13 @@ try {
 
     Write-ArcLog "sage-mas90-archive revision $Script:Revision starting (NoUpload=$NoUpload KeepLocal=$KeepLocal)"
 
-    # Leftovers from a crashed or killed run, before anything that can fail on
-    # config: the shadow link, then the snapshot, then the work files.
+    # Config first, so a failure in the leftover sweep below can still POST
+    # /fail. Its contents are validated after the sweep.
+    if (-not (Test-Path $ConfigPath)) { throw "Config not found: $ConfigPath" }
+    $cfg = Get-Content $ConfigPath -Raw | ConvertFrom-Json
+
+    # Leftovers from a crashed or killed run: the shadow link, then the
+    # snapshot, then the work files.
     Remove-ShadowLink
     Remove-LeftoverShadow
     Get-ChildItem $workDir -File -ErrorAction SilentlyContinue |
@@ -186,8 +220,6 @@ try {
         Where-Object { $_.LastWriteTime -lt $verifyCutoff } |
         ForEach-Object { Write-ArcLog "Removing leftover $($_.Name)"; Remove-Item -LiteralPath $_.FullName -Recurse -Force }
 
-    if (-not (Test-Path $ConfigPath)) { throw "Config not found: $ConfigPath" }
-    $cfg = Get-Content $ConfigPath -Raw | ConvertFrom-Json
     $source = if ($cfg.source) { [string]$cfg.source } else { 'C:\Sage\Sage 100\MAS90' }
     $bucket = [string]$cfg.bucket
     $prefix = if ($null -ne $cfg.prefix) { [string]$cfg.prefix } else { 'sage/' }
@@ -197,6 +229,14 @@ try {
     if (-not $NoUpload -and -not $NoHeartbeat -and -not $cfg.heartbeatUrl) { throw 'config.json has no heartbeatUrl.' }
     if (-not (Test-Path $passFile)) { throw "Passphrase file missing: $passFile" }
     if ((Get-Item $passFile).Length -lt 16) { throw 'Passphrase file is shorter than 16 bytes.' }
+    # The roundtrip check decrypts with this same file, so a CR or LF in it
+    # would still pass; reject it here. The bytes never reach the log.
+    $passBytes = [IO.File]::ReadAllBytes($passFile)
+    $badPass = $false
+    foreach ($b in $passBytes) { if ($b -lt 0x20 -or $b -gt 0x7E) { $badPass = $true; break } }
+    [Array]::Clear($passBytes, 0, $passBytes.Length)
+    $passBytes = $null
+    if ($badPass) { throw 'passphrase.dat contains CR, LF or non-printable bytes; re-store it with the installer' }
 
     $sevenZip = Find-Exe @("$env:ProgramFiles\7-Zip\7z.exe") '7z.exe'
     $gpg      = Find-Exe @("${env:ProgramFiles(x86)}\GnuPG\bin\gpg.exe", "$env:ProgramFiles\GnuPG\bin\gpg.exe") 'gpg.exe'
@@ -270,10 +310,13 @@ try {
         $profileArgs = if ($cfg.awsProfile) { ' --profile "{0}"' -f $cfg.awsProfile } else { '' }
         Write-ArcLog "Uploading s3://$bucket/$key"
         Invoke-Tool -Exe $aws -What 'aws s3 cp' -Arguments ('s3 cp "{0}" "s3://{1}/{2}" --storage-class GLACIER_IR --sse AES256 --only-show-errors --no-progress --metadata "sha256={3},files={4},plain-sha256={5}" --region us-east-1{6}' -f $cipher, $bucket, $key, $cipherHash, $files.Count, $plainHash, $profileArgs)
-        $remote = & $aws s3api head-object --bucket $bucket --key $key --query ContentLength --output text --region us-east-1 @(if ($cfg.awsProfile) { '--profile', $cfg.awsProfile })
-        if ($LASTEXITCODE -ne 0) { throw 'aws s3api head-object failed after upload.' }
-        if ([int64]$remote -ne $size) { throw "Uploaded size $remote does not match local $size." }
-        Write-ArcLog "Uploaded and size-checked: s3://$bucket/$key ($size bytes)"
+        $head = Get-S3ObjectHead -Aws $aws -Bucket $bucket -Key $key -AwsProfile ([string]$cfg.awsProfile)
+        $remote = [int64]$head.ContentLength
+        if ($remote -ne $size) { throw "Uploaded size $remote does not match local $size." }
+        $remoteSha = ''
+        if ($head.Metadata -and $head.Metadata.sha256) { $remoteSha = ([string]$head.Metadata.sha256).ToLowerInvariant() }
+        if ($remoteSha -ne $cipherHash) { throw "Uploaded sha256 metadata '$remoteSha' does not match local $cipherHash." }
+        Write-ArcLog "Uploaded and checked (size, sha256): s3://$bucket/$key ($size bytes)"
         if (-not $KeepLocal) { Remove-Item $cipher -Force; Write-ArcLog 'Removed local .gpg' }
     }
 
@@ -287,6 +330,7 @@ try {
 catch {
     $failure = $_
     $msg = $failure.Exception.Message
+    if (-not $msg) { $msg = $failure.Exception.GetType().FullName }
     # Report first: nothing below may stop /fail from going out.
     $hbNote = $null
     if (-not $NoUpload -and -not $NoHeartbeat -and $cfg -and $cfg.heartbeatUrl) {
@@ -313,6 +357,14 @@ finally {
             Get-CimInstance Win32_ShadowCopy | Where-Object { $_.ID -eq $shadowId } | Remove-CimInstance -ErrorAction Stop
             Remove-Item -LiteralPath $shadowIdFile -Force -ErrorAction Stop
         } catch { Write-ArcLog "WARNING: cleanup failed: VSS snapshot ${shadowId}: $($_.Exception.Message)" }
+    }
+    # Stop the gpg-agent this run started for its homedir.
+    if ($gpg) {
+        $gpgconf = Join-Path (Split-Path $gpg -Parent) 'gpgconf.exe'
+        if (Test-Path $gpgconf) {
+            try { & { $ErrorActionPreference = 'Continue'; & $gpgconf --homedir $gpgHome --kill gpg-agent 2>&1 | Out-Null } }
+            catch { Write-ArcLog "WARNING: cleanup failed: gpg-agent: $($_.Exception.Message)" }
+        }
     }
     if ($plain -and (Test-Path $plain)) {
         try { Remove-Item $plain -Force -ErrorAction Stop }

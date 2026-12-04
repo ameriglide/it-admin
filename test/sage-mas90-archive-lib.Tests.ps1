@@ -38,7 +38,16 @@ Describe 'Assert-SageArchiveSource' {
         { Assert-SageArchiveSource -Path 'D:\SAGE-MIGRATE\extract\MAS90' } | Should -Throw '*migration copy*'
     }
     It 'refuses a path that is not a MAS90 root' {
-        { Assert-SageArchiveSource -Path 'C:\Sage\Sage 100\MAS90\MAS_System' } | Should -Throw '*MAS90*'
+        { Assert-SageArchiveSource -Path 'C:\Sage\Sage 100\MAS90\MAS_System' } | Should -Throw '*expected a path ending in \MAS90.*'
+    }
+    It 'refuses a near-miss folder name ending in MAS90' {
+        { Assert-SageArchiveSource -Path 'C:\Sage\XMAS90' } | Should -Throw '*expected a path ending in \MAS90.*'
+    }
+    It 'refuses a MAS90 folder with a suffix' {
+        { Assert-SageArchiveSource -Path 'C:\Sage\MAS90.bak' } | Should -Throw '*expected a path ending in \MAS90.*'
+    }
+    It 'refuses a UNC path' {
+        { Assert-SageArchiveSource -Path '\\srv\share\MAS90' } | Should -Throw '*expected an absolute local path*'
     }
     It 'refuses a relative path' {
         { Assert-SageArchiveSource -Path 'Sage\MAS90' } | Should -Throw '*absolute*'
@@ -70,6 +79,13 @@ Describe 'Get-StaleLogs' {
         $f = 1..5 | ForEach-Object { [pscustomobject]@{ Name = "l$_"; LastWriteTime = (Get-Date).AddDays(-$_) } }
         (Get-StaleLogs -Files $f -Keep 3).Name | Should -Be @('l4', 'l5')
     }
+    It 'returns the oldest when the input is oldest-first' {
+        # Production input is an alphabetical listing of timestamped names,
+        # which is oldest-first; the sort must still pick the oldest as stale.
+        $f = 5..1 | ForEach-Object { [pscustomobject]@{ Name = "l$_"; LastWriteTime = (Get-Date).AddDays(-$_) } }
+        $f[0].Name | Should -Be 'l5'
+        (Get-StaleLogs -Files $f -Keep 3).Name | Should -Be @('l4', 'l5')
+    }
     It 'returns nothing when exactly at the limit' {
         $f = 1..3 | ForEach-Object { [pscustomobject]@{ Name = "l$_"; LastWriteTime = (Get-Date).AddDays(-$_) } }
         @(Get-StaleLogs -Files $f -Keep 3).Count | Should -Be 0
@@ -88,6 +104,10 @@ Describe 'Format-HeartbeatFailBody' {
     }
     It 'marks a truncated message' {
         Format-HeartbeatFailBody -Message ('x' * 2000) -Computer 'H' | Should -BeLike '* `[truncated`]'
+    }
+    It 'accepts an empty message' {
+        { Format-HeartbeatFailBody -Message '' -Computer 'H' } | Should -Not -Throw
+        Format-HeartbeatFailBody -Message '' -Computer 'H' | Should -BeLike '*(no message)*'
     }
     It 'leaves a message under the limit unchanged' {
         $msg = 'y' * 900

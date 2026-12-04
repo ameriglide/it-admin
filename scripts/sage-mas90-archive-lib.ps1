@@ -1,6 +1,6 @@
 # Helpers for sage-mas90-archive.ps1 (AG-1602). Kept pure (no VSS/7z/gpg/aws)
 # so Pester can test them off Windows. Dot-source this file. ASCII only.
-$Script:Revision = "22b4281"
+$Script:Revision = "13c8779"
 
 function New-SageArchiveName {
     # sage-MAS90-<UTC yyyyMMddTHHmmssZ>.7z.gpg, the same shape the TierPoint
@@ -63,8 +63,14 @@ function Get-StaleLogs {
 
 function Format-HeartbeatFailBody {
     # Better Stack shows the /fail body on the incident; keep it short.
-    param([Parameter(Mandatory)][string]$Message, [string]$Computer = $env:COMPUTERNAME)
+    # An exception can carry an empty message; that must not make the /fail
+    # POST itself fail, so empty input is allowed and reported as such.
+    param(
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Message,
+        [string]$Computer = $env:COMPUTERNAME
+    )
     $m = ($Message -replace '\s+', ' ').Trim()
+    if ([string]::IsNullOrWhiteSpace($m)) { $m = '(no message)' }
     if ($m.Length -gt 900) { $m = $m.Substring(0, 900) + ' [truncated]' }
     return "sage-mas90-archive on ${Computer}: $m"
 }

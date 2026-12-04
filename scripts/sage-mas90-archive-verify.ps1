@@ -21,20 +21,27 @@ param(
     [string]$WorkDir = (Join-Path $env:ProgramData 'ag-admin\sage-archive\work')
 )
 $ErrorActionPreference = 'Stop'
-$Script:Revision = "19d611b"
+$Script:Revision = "13c8779"
 
-if (-not (Test-Path $ArchivePath)) { throw "Archive not found: $ArchivePath" }
-if (-not (Test-Path $WorkDir)) { New-Item -ItemType Directory -Force $WorkDir | Out-Null }
+# Everything finally touches is a plain path string, set before the try, so
+# finally never trips over an undefined variable.
 $sevenZip = "$env:ProgramFiles\7-Zip\7z.exe"
 $gpg = "${env:ProgramFiles(x86)}\GnuPG\bin\gpg.exe"
-if (-not (Test-Path $gpg)) { $gpg = (Get-Command gpg.exe).Source }
-
 $tag      = [Guid]::NewGuid().ToString('N').Substring(0, 8)
 $passTmp  = Join-Path $WorkDir "verify-$tag.pass"
 $plain    = Join-Path $WorkDir "verify-$tag.7z"
 $extract  = Join-Path $WorkDir "verify-$tag"
 $gpgHome  = Join-Path $WorkDir "verify-$tag.gnupg"
 try {
+    if (-not (Test-Path $ArchivePath)) { throw "Archive not found: $ArchivePath" }
+    if (-not (Test-Path $WorkDir)) { New-Item -ItemType Directory -Force $WorkDir | Out-Null }
+    if (-not (Test-Path $sevenZip)) { throw "7-Zip not found at $sevenZip" }
+    if (-not (Test-Path $gpg)) {
+        $cmd = Get-Command gpg.exe -ErrorAction SilentlyContinue
+        if (-not $cmd) { throw "gpg.exe not found at $gpg or on PATH" }
+        $gpg = $cmd.Source
+    }
+
     if ($PassphraseFromStdin) {
         # ReadLine, not ReadToEnd: Windows OpenSSH never delivers EOF to the
         # PowerShell child. Pipe the value WITH a trailing newline.
@@ -88,19 +95,31 @@ catch {
     exit 1
 }
 finally {
-    foreach ($p in $passTmp, $plain) { if (Test-Path $p) { Remove-Item $p -Force -ErrorAction SilentlyContinue } }
+    $cleanupFailed = $false
+    foreach ($p in $passTmp, $plain) {
+        if (Test-Path $p) {
+            try { Remove-Item $p -Force -ErrorAction Stop }
+            catch { Write-Host "CLEANUP FAILED: ${p}: $($_.Exception.Message)" -ForegroundColor Red; $cleanupFailed = $true }
+        }
+    }
     # gpg 2.x starts a gpg-agent for the temp homedir; stop it so the folder
-    # can be removed. Exit code ignored.
+    # can be removed. A failure here is reported but not fatal by itself; the
+    # removal below decides.
     if (Test-Path $gpgHome) {
         $gpgconf = Join-Path (Split-Path $gpg -Parent) 'gpgconf.exe'
         if (Test-Path $gpgconf) {
-            try { & $gpgconf --homedir $gpgHome --kill gpg-agent 2>&1 | Out-Null } catch { }
+            try { & $gpgconf --homedir $gpgHome --kill gpg-agent 2>&1 | Out-Null }
+            catch { Write-Host "gpgconf --kill gpg-agent failed: $($_.Exception.Message)" -ForegroundColor Yellow }
         }
     }
-    foreach ($d in $extract, $gpgHome) { if (Test-Path $d) { Remove-Item $d -Recurse -Force -ErrorAction SilentlyContinue } }
-    $left = @($passTmp, $plain, $extract, $gpgHome | Where-Object { Test-Path $_ })
-    if ($left.Count -gt 0) {
-        foreach ($p in $left) { Write-Host "CLEANUP FAILED: $p" -ForegroundColor Red }
-        exit 1
+    foreach ($d in $extract, $gpgHome) {
+        if (Test-Path $d) {
+            try { Remove-Item $d -Recurse -Force -ErrorAction Stop }
+            catch { Write-Host "CLEANUP FAILED: ${d}: $($_.Exception.Message)" -ForegroundColor Red; $cleanupFailed = $true }
+        }
     }
+    # Final sweep, so nothing slips through even if a removal reported success.
+    $left = @($passTmp, $plain, $extract, $gpgHome | Where-Object { Test-Path $_ })
+    foreach ($p in $left) { Write-Host "CLEANUP FAILED: $p (still present)" -ForegroundColor Red; $cleanupFailed = $true }
+    if ($cleanupFailed) { exit 1 }
 }
