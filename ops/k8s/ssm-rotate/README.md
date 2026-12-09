@@ -59,7 +59,7 @@ kubectl logs -n ssm-rotate -l job-name=<job> --follow
 ## Verifying a run
 
 ```bash
-aws ssm describe-activations --profile ag-aws --region us-east-1 \
+aws ssm describe-activations --profile ag-aws-admin --region us-east-1 \
   --query 'ActivationList[].{Id:ActivationId,Name:DefaultInstanceName,Expired:Expired}' \
   --output table
 ```

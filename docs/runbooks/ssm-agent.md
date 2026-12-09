@@ -19,8 +19,9 @@ The install reads these (real values in `.env`, gitignored — see `.env.example
 | `SSM_ACTIVATION_CODE` | hybrid activation code (secret) |
 | `SSM_REGION` | e.g. `us-east-1` |
 
-Driving SSM from the Mac uses the `ag-aws` / `ag-aws-admin` AWS CLI profiles (the default
-profile is DigitalOcean, so **always pass `--profile ag-aws…`**).
+Driving SSM from the Mac uses the `ag-aws-admin` AWS CLI profile (the default
+profile is DigitalOcean, so **always pass `--profile ag-aws-admin`**). The old
+`ag-aws` profile was the `sage-migration` IAM user's key, deactivated 2026-12-09.
 
 ## Install the agent on a workstation
 
@@ -30,7 +31,7 @@ The box needs internet (no tailnet required).
    one-liner into an **elevated** PowerShell on the target box.
 2. Within a minute it registers and appears as an `mi-...` managed instance:
    ```
-   aws ssm describe-instance-information --profile ag-aws --region us-east-1 \
+   aws ssm describe-instance-information --profile ag-aws-admin --region us-east-1 \
      --filters Key=ResourceType,Values=ManagedInstance
    ```
 
