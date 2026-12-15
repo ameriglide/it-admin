@@ -316,8 +316,9 @@ fixes this; it is a long-standing RDS behaviour with connection printers.
 `scripts/sage-default-printer-guard.ps1` puts the default back. It runs in the
 user's own session at logon, on every session reconnect, and whenever the
 spooler logs a fallback. It acts only when the user has exactly one printer
-connection and the current default is empty or the Paperless driver, so a
-default the user chose themselves is left alone. Install on the Sage host,
+connection and the current default is empty, the Paperless driver, or its own
+Guacamole PDF fallback (below), so a default the user chose themselves is
+left alone. Install on the Sage host,
 elevated, from a folder holding both scripts:
 
 ```powershell
@@ -336,9 +337,24 @@ minutes later (that run had retries for only 50 seconds; the longer retries
 were added because of it). A user who prints inside that window sees the wrong
 printer once; that is expected.
 
-If every retry fails with 1801, the guard is not the problem: the workstation
-sharing the printer cannot be reached. Check step 5 (`Test-NetConnection ...
--Port 445`) and "What breaks this later".
+If every retry fails with 1801, the workstation sharing the printer cannot be
+reached -- it is asleep or off, or the user is working from home. The guard
+then makes the session's **Guacamole PDF** printer the default (log line
+`fallback:`), so printing in Sage downloads a PDF in the browser. It records
+that fallback in `%LOCALAPPDATA%\ag-admin\default-printer-guard.fallback`,
+and at the next logon or reconnect it tries the office printer again, so the
+user gets it back on their own once the workstation is reachable. No IT visit
+is needed for moving between home and office.
+
+Why the fallback matters: without it the session is left with a default that
+points at a printer that is not loaded, so Windows has no usable default.
+Sage 100 then drops the "Printer" output option -- only Deferred and Export
+remain -- and greys out Print, Preview and Setup. First seen 2026-12-15 for a
+user working from home, whose connection did not load all day.
+
+If the office printer still does not come back once the user is at the
+office, check step 5 (`Test-NetConnection ... -Port 445`) and "What breaks
+this later".
 
 `schtasks /run /tn "AG Sage Default Printer Guard"` runs it at once in every
 logged-on user's session, which is the quick way to fix everyone after an
