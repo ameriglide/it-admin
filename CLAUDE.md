@@ -38,7 +38,8 @@ here holds a pointer README and a few docs from before the move; do not add to i
   installer (`install-vector-host-metrics.sh`).
 - `ops/` — per-service systemd units and scripts, each with its own `test-*.sh`
   (`headscale/`, `guacamole/`), and Kubernetes manifests under `k8s/<job>/`.
-- `docs/runbooks/` — operator runbooks.
+- `docs/runbooks/` — operator runbooks (e.g. `sage-system-table-gap.md` for Sage
+  `MAS_System` recovery).
 - `test/` — Bun tests (`*.test.ts`) and Pester suites (`*.Tests.ps1`).
 
 ## Commands
@@ -61,7 +62,8 @@ name. `bin/copy`, `bin/rotate-ssm-activation` and the scheduled rotator
 reads it through `src/lib/op-runtime.ts`. The CronJob fetches
 `bin/rotate-ssm-activation` from `main` on every run, so merging a change to
 that script is a production deploy (changes to `cronjob.yaml` itself need a
-manual apply). Reads take seconds; fetch only one field:
+manual apply). It runs there with no checkout or `.env` on a stripped image, so
+keep the script self-contained. Reads take seconds; fetch only one field:
 
 ```bash
 op item get ag-admin-runtime --vault ag-admin-runtime \
@@ -73,7 +75,7 @@ shadowed stale keys in the Environment. Do not reintroduce it.
 
 ## PowerShell
 
-`.ps1` files must be pure ASCII: Windows PowerShell 5.1 reads them as ANSI, and
+`.ps1` files must be pure ASCII (a leading BOM is allowed; see below): Windows PowerShell 5.1 reads them as ANSI, and
 a multi-byte character breaks parsing far from the real line (a misleading
 "string is missing the terminator"). In this repo the rule also covers **commit
 messages**. Check the scripts with `rg`, not `grep -P` (not portable across the
