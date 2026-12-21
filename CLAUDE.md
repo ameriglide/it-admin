@@ -10,22 +10,24 @@ mem0 under `app_id=it-admin` and `team-shared`, not here.
 
 ## This repo is PUBLIC
 
-Workstation and server setup one-liners `irm` raw files from this repo without auth.
+Workstation/server setup one-liners `irm` raw files from this repo without auth.
 
 - **Never commit internal network topology**: tailnet/CGNAT IPs (`100.64.0.*`),
   the headscale control URL, or host inventory. They live in `.env` and are
   passed in by `bin/copy`; PowerShell scripts take them as parameters
-  (`-Anchors`, `-HeadscaleUrl`) and must not hardcode them.
-- **Never commit secrets.** Tokens live in `.env` and are passed as arguments.
+  (`-Anchors`, `-HeadscaleUrl`), never hardcoded.
+- **Never commit secrets.** Hand-authored tokens live in `.env`, machine-written
+  ones in the `ag-admin-runtime` 1Password item (below); scripts receive
+  them as arguments.
 
-`.gitignore` already covers `.env*` (except `.env.example`),
+`.gitignore` covers `.env*` (except `.env.example`),
 `service-account.json`, `*.tbz2`/`*.tar.bz2` secret archives and
-`scripts/*.rdp`. If you add an artifact that embeds topology or credentials,
-add it there in the same commit.
+`scripts/*.rdp`. Add any new artifact that embeds topology or credentials there
+in the same commit.
 
-Specs and plans live in the **private** `ameriglide/it-admin-docs` repo,
-because they contain topology; clone it for design context. (`docs/superpowers/`
-here holds only a pointer README and two pre-move docs; do not add to it.)
+Specs and plans contain topology, so new ones go in the **private**
+`ameriglide/it-admin-docs` repo; clone it for context. `docs/superpowers/`
+here holds a pointer README and a few docs from before the move; do not add to it.
 
 ## Layout
 
@@ -34,8 +36,8 @@ here holds only a pointer README and two pre-move docs; do not add to it.)
 - `src/` — TypeScript run by Bun, with shared code in `src/lib/`.
 - `scripts/` — PowerShell for Windows workstations and servers, plus a couple
   of shell installers.
-- `ops/` — systemd units, scripts and manifests per service (`headscale/`,
-  `guacamole/`, `k8s/`).
+- `ops/` — per-service systemd units and scripts, each with its own `test-*.sh`
+  (`headscale/`, `guacamole/`), and Kubernetes manifests under `k8s/<job>/`.
 - `docs/runbooks/` — operator runbooks.
 - `test/` — Bun tests (`*.test.ts`) and Pester suites (`*.Tests.ps1`).
 
@@ -56,8 +58,9 @@ only. Machine-written values (rotated SSM activations, Tailscale keys, Vector
 tokens) live in the 1Password item `ag-admin-runtime`, in a vault of the same
 name. `bin/copy`, `bin/rotate-ssm-activation` and the scheduled rotator
 (`ops/k8s/ssm-rotate` CronJob) read and write it; TypeScript
-reads it through `src/lib/op-runtime.ts`. Reads take seconds, so fetch only the
-field you need:
+reads it through `src/lib/op-runtime.ts`. The CronJob runs
+`bin/rotate-ssm-activation` straight from `main`, so merging a change to it is
+a production deploy. Reads take seconds; fetch only one field:
 
 ```bash
 op item get ag-admin-runtime --vault ag-admin-runtime \
@@ -79,9 +82,8 @@ team's greps):
 rg -n '[^\x00-\x7F]' scripts/*.ps1 test/*.ps1   # should print nothing
 ```
 
-`rg` ignores a leading UTF-8 BOM, which is what you want:
-`scripts/deploy-gcpw.ps1` carries one on purpose, so PowerShell 5.1 reads it as
-UTF-8.
+`rg` ignores a leading UTF-8 BOM, as wanted: `scripts/deploy-gcpw.ps1` carries
+one on purpose so PowerShell 5.1 reads it as UTF-8.
 
 The husky `pre-commit` hook stamps `$Script:Revision` in each staged `scripts/*.ps1`
 and re-stages it. Keep the `$Script:Revision = "..."` line intact in scripts
