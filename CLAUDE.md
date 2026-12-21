@@ -23,9 +23,9 @@ Workstation and server setup one-liners `irm` raw files from it without auth.
 `scripts/*.rdp`. If you add an artifact that embeds topology or credentials,
 add it there in the same commit.
 
-New specs and plans go in the **private** `ameriglide/it-admin-docs` repo,
-because they contain topology. (`docs/superpowers/` here still holds one older
-spec/plan pair; do not add to it.)
+Existing and new specs and plans live in the **private**
+`ameriglide/it-admin-docs` repo, because they contain topology; clone it for
+design context. (`docs/superpowers/` here is legacy; do not add to it.)
 
 ## Layout
 
@@ -48,13 +48,14 @@ pwsh -c "Invoke-Pester -Path test -Output Detailed"   # *.Tests.ps1 under test/
 ```
 
 Load the environment with `source ~/Projects/ag-admin/load-env.sh`. Do **not**
-plain-`source` `.env` — see the mem0 note on how that file is mounted.
+plain-`source` `.env` (the header of `load-env.sh` explains why).
 
 `.env` is a read-only 1Password Environment mount holding hand-authored config
 only. Machine-written values (rotated SSM activations, Tailscale keys, Vector
 tokens) live in the 1Password item `ag-admin-runtime`, in a vault of the same
-name; `bin/copy`, `bin/rotate-ssm-activation` and `src/lib/op-runtime.ts` read
-and write it. Reads take seconds, so fetch only the field you need:
+name. `bin/copy` and `bin/rotate-ssm-activation` read and write it; TypeScript
+reads it through `src/lib/op-runtime.ts`. Reads take seconds, so fetch only the
+field you need:
 
 ```bash
 op item get ag-admin-runtime --vault ag-admin-runtime \
@@ -66,11 +67,14 @@ shadowed stale keys in the Environment. Do not reintroduce it.
 
 ## PowerShell
 
-The pure-ASCII rule also covers **commit messages** in this repo. Check with
-`rg`, not `grep -P` (not portable across the team's greps):
+`.ps1` files must be pure ASCII: Windows PowerShell 5.1 reads them as ANSI, and
+a multi-byte character breaks parsing far from the real line (a misleading
+"string is missing the terminator"). In this repo the rule also covers **commit
+messages**. Check the scripts with `rg`, not `grep -P` (not portable across the
+team's greps):
 
 ```bash
-rg -n '[^\x00-\x7F]' scripts/*.ps1   # should print nothing
+rg -n '[^\x00-\x7F]' scripts/*.ps1 test/*.ps1   # should print nothing
 ```
 
 `rg` ignores a leading UTF-8 BOM, which is what you want:
@@ -78,7 +82,8 @@ rg -n '[^\x00-\x7F]' scripts/*.ps1   # should print nothing
 UTF-8.
 
 The husky `pre-commit` hook stamps `$Script:Revision` in each staged `.ps1`
-and re-stages it. Keep the `$Script:Revision = "..."` line intact.
+and re-stages it. Keep the `$Script:Revision = "..."` line intact in scripts
+that have one.
 
 ## Server monitoring
 
