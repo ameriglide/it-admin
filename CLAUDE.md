@@ -10,7 +10,7 @@ mem0 under `app_id=it-admin` and `team-shared`, not here.
 
 ## This repo is PUBLIC
 
-Workstation and server setup one-liners `irm` raw files from it without auth.
+Workstation and server setup one-liners `irm` raw files from this repo without auth.
 
 - **Never commit internal network topology**: tailnet/CGNAT IPs (`100.64.0.*`),
   the headscale control URL, or host inventory. They live in `.env` and are
@@ -23,14 +23,14 @@ Workstation and server setup one-liners `irm` raw files from it without auth.
 `scripts/*.rdp`. If you add an artifact that embeds topology or credentials,
 add it there in the same commit.
 
-Existing and new specs and plans live in the **private**
-`ameriglide/it-admin-docs` repo, because they contain topology; clone it for
-design context. (`docs/superpowers/` here is legacy; do not add to it.)
+Specs and plans live in the **private** `ameriglide/it-admin-docs` repo,
+because they contain topology; clone it for design context. (`docs/superpowers/`
+here holds only a pointer README and two pre-move docs; do not add to it.)
 
 ## Layout
 
-- `bin/` — bash entry points (`copy`, `onboard`, `offboard`, `ssm-ps`,
-  `rotate-ssm-activation`, `mem0-secret-scan`, ...).
+- `bin/` — entry points: Bun/TypeScript (`onboard`, `offboard`,
+  `mem0-secret-scan`, ...) and bash (`copy`, `rotate-ssm-activation`, `ssm-ps`).
 - `src/` — TypeScript run by Bun, with shared code in `src/lib/`.
 - `scripts/` — PowerShell for Windows workstations and servers, plus a couple
   of shell installers.
@@ -47,13 +47,15 @@ bun test                                              # *.test.ts under test/
 pwsh -c "Invoke-Pester -Path test -Output Detailed"   # *.Tests.ps1 under test/
 ```
 
-Load the environment with `source ~/Projects/ag-admin/load-env.sh`. Do **not**
-plain-`source` `.env` (the header of `load-env.sh` explains why).
+For ad-hoc shell work, `source ~/Projects/ag-admin/load-env.sh`; the `bin/`
+entry points that need `.env` load it themselves. Never plain-`source` `.env`
+(the header of `load-env.sh` explains why).
 
 `.env` is a read-only 1Password Environment mount holding hand-authored config
 only. Machine-written values (rotated SSM activations, Tailscale keys, Vector
 tokens) live in the 1Password item `ag-admin-runtime`, in a vault of the same
-name. `bin/copy` and `bin/rotate-ssm-activation` read and write it; TypeScript
+name. `bin/copy`, `bin/rotate-ssm-activation` and the scheduled rotator
+(`ops/k8s/ssm-rotate` CronJob) read and write it; TypeScript
 reads it through `src/lib/op-runtime.ts`. Reads take seconds, so fetch only the
 field you need:
 
@@ -81,7 +83,7 @@ rg -n '[^\x00-\x7F]' scripts/*.ps1 test/*.ps1   # should print nothing
 `scripts/deploy-gcpw.ps1` carries one on purpose, so PowerShell 5.1 reads it as
 UTF-8.
 
-The husky `pre-commit` hook stamps `$Script:Revision` in each staged `.ps1`
+The husky `pre-commit` hook stamps `$Script:Revision` in each staged `scripts/*.ps1`
 and re-stages it. Keep the `$Script:Revision = "..."` line intact in scripts
 that have one.
 
