@@ -17,8 +17,8 @@ Workstation/server setup one-liners `irm` raw files from this repo without auth.
   passed in by `bin/copy`; PowerShell scripts take them as parameters
   (`-Anchors`, `-HeadscaleUrl`), never hardcoded.
 - **Never commit secrets.** Hand-authored tokens live in `.env`, machine-written
-  ones in the `ag-admin-runtime` 1Password item (below); scripts receive
-  them as arguments.
+  ones in the `ag-admin-runtime` 1Password item (below); PowerShell scripts
+  receive them as arguments.
 
 `.gitignore` covers `.env*` (except `.env.example`),
 `service-account.json`, `*.tbz2`/`*.tar.bz2` secret archives and
@@ -34,8 +34,8 @@ here holds a pointer README and a few docs from before the move; do not add to i
 - `bin/` — entry points: Bun/TypeScript (`onboard`, `offboard`,
   `mem0-secret-scan`, ...) and bash (`copy`, `rotate-ssm-activation`, `ssm-ps`).
 - `src/` — TypeScript run by Bun, with shared code in `src/lib/`.
-- `scripts/` — PowerShell for Windows workstations and servers, plus a couple
-  of shell installers.
+- `scripts/` — PowerShell for Windows workstations and servers, plus one shell
+  installer (`install-vector-host-metrics.sh`).
 - `ops/` — per-service systemd units and scripts, each with its own `test-*.sh`
   (`headscale/`, `guacamole/`), and Kubernetes manifests under `k8s/<job>/`.
 - `docs/runbooks/` — operator runbooks.
@@ -58,9 +58,10 @@ only. Machine-written values (rotated SSM activations, Tailscale keys, Vector
 tokens) live in the 1Password item `ag-admin-runtime`, in a vault of the same
 name. `bin/copy`, `bin/rotate-ssm-activation` and the scheduled rotator
 (`ops/k8s/ssm-rotate` CronJob) read and write it; TypeScript
-reads it through `src/lib/op-runtime.ts`. The CronJob runs
-`bin/rotate-ssm-activation` straight from `main`, so merging a change to it is
-a production deploy. Reads take seconds; fetch only one field:
+reads it through `src/lib/op-runtime.ts`. The CronJob fetches
+`bin/rotate-ssm-activation` from `main` on every run, so merging a change to
+that script is a production deploy (changes to `cronjob.yaml` itself need a
+manual apply). Reads take seconds; fetch only one field:
 
 ```bash
 op item get ag-admin-runtime --vault ag-admin-runtime \
