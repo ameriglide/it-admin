@@ -75,6 +75,14 @@ Set-ExecutionPolicy Bypass -Scope Process -Force; irm https://raw.githubusercont
 
 If you omit `-TailscaleAuthKey`, the script will prompt for it and refuse to continue without one. (`bin/copy` builds this one-liner for you, and `bin/onboard` runs it as part of its workstation walkthrough.)
 
+### Remove classic Teams (per user)
+
+`scripts/remove-teams-classic-peruser.ps1` removes retired classic Teams 1.x from every user profile, including users who are not signed in, plus the Teams Machine-Wide Installer that would reinstall it. New Teams is left alone. Runs as SYSTEM (Action1) or from an elevated prompt; add `-WhatIf` to preview. Never reboots.
+
+```powershell
+Set-ExecutionPolicy Bypass -Scope Process -Force; irm https://raw.githubusercontent.com/ameriglide/it-admin/main/scripts/remove-teams-classic-peruser.ps1 -OutFile $env:TEMP\remove-teams-classic-peruser.ps1; & $env:TEMP\remove-teams-classic-peruser.ps1
+```
+
 ## Employee Provisioning
 
 ### Onboard a new employee
