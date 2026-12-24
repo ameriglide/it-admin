@@ -43,7 +43,7 @@ param()
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
-$Script:Revision = "dev"
+$Script:Revision = "48ddb9e"
 
 Write-Host "remove-teams-classic-peruser.ps1 rev $Script:Revision" -ForegroundColor DarkGray
 
@@ -107,15 +107,34 @@ if (-not $mwi) {
 Write-Host ""
 Write-Host "[2/3] Per-user classic Teams..." -ForegroundColor Yellow
 
+# Run reg.exe without letting its stderr become a terminating error: on
+# Windows PowerShell 5.1, "2>&1" under ErrorActionPreference=Stop throws on the
+# first stderr line. Returns the exit code.
+function Invoke-Reg {
+    param([string[]]$RegArgs)
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & reg.exe @RegArgs 2>&1 | Out-Null
+        return $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
+# Local/domain users are S-1-5-21-*, Entra ID users are S-1-12-1-*. The exact
+# match also drops the "<sid>.bak" entries Windows leaves after a temp-profile
+# event, and duplicate paths are processed once.
 $profiles = Get-ChildItem "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList" |
-    Where-Object { $_.PSChildName -like "S-1-5-21-*" } |
+    Where-Object { $_.PSChildName -match '^S-1-(5-21|12-1)-[\d-]+$' } |
     ForEach-Object {
         [pscustomobject]@{
             Sid  = $_.PSChildName
             Path = (Get-ItemProperty -Path $_.PSPath).ProfileImagePath
         }
     } |
-    Where-Object { $_.Path -and (Test-Path -LiteralPath $_.Path) }
+    Where-Object { $_.Path -and (Test-Path -LiteralPath $_.Path) } |
+    Sort-Object -Property Path -Unique
 
 $verdicts = @()
 
@@ -126,6 +145,7 @@ foreach ($prof in $profiles) {
     $actions  = @()
     $hiveRoot = $null
     $tempHive = $null
+    $regUnchecked = $false
 
     try {
         # Registry hive: use the loaded one, or load NTUSER.DAT temporarily.
@@ -134,12 +154,12 @@ foreach ($prof in $profiles) {
         } else {
             $ntuser = Join-Path $prof.Path "NTUSER.DAT"
             if (Test-Path -LiteralPath $ntuser) {
-                $tempHive = "AG_TeamsCleanup_$($prof.Sid -replace '[^0-9]', '')"
-                & reg.exe load "HKU\$tempHive" "$ntuser" 2>&1 | Out-Null
-                if ($LASTEXITCODE -eq 0) {
+                $hiveName = "AG_TeamsCleanup_$($prof.Sid -replace '[^0-9]', '')"
+                if ((Invoke-Reg @("load", "HKU\$hiveName", $ntuser)) -eq 0) {
+                    $tempHive = $hiveName
                     $hiveRoot = "Registry::HKEY_USERS\$tempHive"
                 } else {
-                    $tempHive = $null
+                    $regUnchecked = $true
                     Write-Warning "  ${user}: could not load NTUSER.DAT (in use?); registry not checked"
                 }
             }
@@ -153,7 +173,12 @@ foreach ($prof in $profiles) {
                      ($null -ne (Get-ItemProperty -LiteralPath $runKey -Name $RunValue -ErrorAction SilentlyContinue))
 
         if (-not ($hasDir -or $hasKey -or $hasRun)) {
-            $verdicts += [pscustomobject]@{ User = $user; Verdict = "clean" }
+            if ($regUnchecked) {
+                if (-not $WhatIfPreference) { $leftovers++ }
+                $verdicts += [pscustomobject]@{ User = $user; Verdict = "LEFTOVER: no folder, registry not checked (hive locked)" }
+            } else {
+                $verdicts += [pscustomobject]@{ User = $user; Verdict = "clean" }
+            }
             continue
         }
 
@@ -209,6 +234,7 @@ foreach ($prof in $profiles) {
         $still = @()
         if (Test-Path -LiteralPath $teamsDir) { $still += "folder" }
         if ($uninstKey -and (Test-Path -LiteralPath $uninstKey)) { $still += "uninstall key" }
+        if ($regUnchecked) { $still += "registry not checked (hive locked)" }
 
         if ($WhatIfPreference) {
             $verdicts += [pscustomobject]@{ User = $user; Verdict = "FOUND: " + ($actions -join ", ") }
@@ -225,8 +251,7 @@ foreach ($prof in $profiles) {
         if ($tempHive) {
             [GC]::Collect()
             [GC]::WaitForPendingFinalizers()
-            & reg.exe unload "HKU\$tempHive" 2>&1 | Out-Null
-            if ($LASTEXITCODE -ne 0) {
+            if ((Invoke-Reg @("unload", "HKU\$tempHive")) -ne 0) {
                 Write-Warning "  ${user}: could not unload temporary hive HKU\$tempHive"
             }
         }
